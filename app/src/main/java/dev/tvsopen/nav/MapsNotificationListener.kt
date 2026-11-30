@@ -167,10 +167,11 @@ class MapsNotificationListener : NotificationListenerService() {
         val additionalNumbers = listOfNotNull(
             extras.get("android.telecom.extra.CALLER_NUMBER")?.toString(),
             extras.get("android.phone.extra.CALLER_NUMBER")?.toString(),
+            callPerson(extras)?.uri?.takeIf { it.startsWith("tel:", ignoreCase = true) },
             incomingExtras?.get("android.telecom.extra.INCOMING_CALL_ADDRESS")?.toString(),
         )
         val additionalNames = listOfNotNull(
-            callPersonName(extras),
+            callPerson(extras)?.name?.toString(),
             extras.getCharSequence("android.telecom.extra.CALLER_NAME")?.toString(),
             extras.getCharSequence("android.telecom.extra.CALLER_DISPLAY_NAME")?.toString(),
             extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString(),
@@ -193,11 +194,15 @@ class MapsNotificationListener : NotificationListenerService() {
         val nationalNumber = numberParts.nationalNumber.takeIf { it.isNotBlank() }
         val resolvedName = caller.name ?: ContactResolver.lookupName(this, caller.number)
         val callType = extras.get("android.telecom.extra.CALL_TYPE")?.toString()
-        val typeLabel = CallDetection.callTypeLabel(
+        val explicitType = CallDetection.callTypeLabel(
             title = "$title $text",
             rawCallType = callType,
-            enabled = RidePrefs.load(this).mirrorCallDetails,
+            enabled = true,
         )
+        val simSource = CallDetection.isPhoneSource(pkg)
+        val detailsEnabled = RidePrefs.load(this).mirrorCallDetails
+        if (simSource && explicitType.isNotBlank() && !detailsEnabled) return
+        val typeLabel = explicitType.takeIf { detailsEnabled }.orEmpty()
         val displayName = when {
             resolvedName == null -> "Incoming call"
             typeLabel.isBlank() || resolvedName.startsWith(typeLabel, ignoreCase = true) ->
@@ -212,17 +217,22 @@ class MapsNotificationListener : NotificationListenerService() {
                 "country code available=${numberParts.countryCode != null}, " +
                 "contact name available=${resolvedName != null})",
         )
-        Session.onAlert(
-            ClusterAlert(
-                kind = ClusterAlert.Kind.CALL,
-                title = displayName,
-                subtitle = caller.number.orEmpty(),
-                key = key,
-                callerNumber = nationalNumber,
-                callerCountryCode = numberParts.countryCode,
-                callerName = resolvedName,
-            ),
+        val alert = ClusterAlert(
+            kind = ClusterAlert.Kind.CALL,
+            title = displayName,
+            subtitle = caller.number.orEmpty(),
+            key = key,
+            callerNumber = nationalNumber,
+            callerCountryCode = numberParts.countryCode,
+            callerName = resolvedName,
         )
+        if (simSource && explicitType.isBlank()) {
+            if (!Session.onSimIncomingAlert(alert)) {
+                Log.d(TAG, "SIM caller notification ignored outside incoming ringing")
+            }
+        } else {
+            Session.onAlert(alert)
+        }
     }
 
     private fun postMessage(
@@ -290,10 +300,9 @@ class MapsNotificationListener : NotificationListenerService() {
     }
 
     @Suppress("DEPRECATION")
-    private fun callPersonName(extras: Bundle): String? {
+    private fun callPerson(extras: Bundle): Person? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
-        val person = extras.getParcelable<Parcelable>("android.callPerson") as? Person
-        return person?.name?.toString()?.trim()?.takeIf { it.isNotBlank() }
+        return extras.getParcelable<Parcelable>("android.callPerson") as? Person
     }
 
     private fun cancelPendingMessageClear() {

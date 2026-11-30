@@ -124,43 +124,26 @@ class RideService : android.app.Service() {
             when (callState) {
                 TelephonyManager.CALL_STATE_RINGING -> {
                     val mirrorCalls = RidePrefs.load(applicationContext).mirrorPhoneCalls
-                    Session.setSimCallActive(mirrorCalls)
-                    if (mirrorCalls) {
-                        // Samsung often posts the InCallUI notification a few
-                        // hundred milliseconds after TelephonyCallback.RINGING.
-                        // Wait for that richer event before sending any caller
-                        // packets, otherwise the cluster receives an empty
-                        // caller record first and may not refresh the popup.
-                        callFallbackJob?.cancel()
-                        callFallbackJob = scope.launch {
-                            delay(CALL_NOTIFICATION_GRACE_MS)
-                            if (Session.alert.value?.kind != ClusterAlert.Kind.CALL) {
-                                Session.onAlert(
-                                    ClusterAlert(
-                                        kind = ClusterAlert.Kind.CALL,
-                                        title = "Incoming call",
-                                        key = "telephony-sim-call",
-                                    ),
-                                )
-                                Log.i(TAG, "SIM call fallback alert published after notification wait")
-                            }
-                        }
-                    }
+                    Session.setSimCallRinging(mirrorCalls)
+                    callFallbackJob?.cancel()
+                    callFallbackJob = if (mirrorCalls) scope.launch {
+                        delay(CALL_NOTIFICATION_GRACE_MS)
+                        if (Session.onSimIncomingAlert(
+                                ClusterAlert(
+                                    kind = ClusterAlert.Kind.CALL,
+                                    title = "Incoming call",
+                                    key = "telephony-sim-call",
+                                ),
+                                fallbackOnly = true,
+                            )
+                        ) Log.i(TAG, "SIM ringing fallback published after notification wait")
+                    } else null
                 }
-                TelephonyManager.CALL_STATE_IDLE -> {
+                TelephonyManager.CALL_STATE_IDLE, TelephonyManager.CALL_STATE_OFFHOOK -> {
                     callFallbackJob?.cancel()
                     callFallbackJob = null
-                    Session.clearActiveCall()
-                }
-                TelephonyManager.CALL_STATE_OFFHOOK -> {
-                    // Samsung may replace its in-call notification when the
-                    // call is answered. Some devices also expose OFFHOOK as
-                    // the first observed state, without a preceding RINGING.
-                    // Keep the SIM call active until IDLE so notification
-                    // removal cannot clear the caller alert prematurely.
-                    val mirrorCalls = RidePrefs.load(applicationContext).mirrorPhoneCalls
-                    Session.setSimCallActive(mirrorCalls)
-                    Log.d(TAG, "SIM call active after OFFHOOK (mirroring=$mirrorCalls)")
+                    Session.setSimCallRinging(false)
+                    Log.i(TAG, "SIM incoming banner closed (state=$callState)")
                 }
             }
         }.also { it.start() }
@@ -692,7 +675,10 @@ class RideService : android.app.Service() {
                         if (accepted) written++
                         // Header metadata only; never log caller bytes or text.
                         val header = frame.take(2).joinToString("") { "%02X".format(it.toInt() and 0xFF) }
-                        Log.i(TAG, "caller TX ${index + 1}/${frames.size} header=$header bytes=${frame.size} accepted=$accepted")
+                        val subId = if (header == "5B43" && frame.size == 21) {
+                            "%02X".format(frame[2].toInt() and 0xFF)
+                        } else "n/a"
+                        Log.i(TAG, "caller TX ${index + 1}/${frames.size} header=$header sub=$subId bytes=${frame.size} accepted=$accepted")
                     }
                     Log.i(TAG, "caller TX elapsed=${android.os.SystemClock.elapsedRealtime() - startedAt}ms; cluster rendering unverified")
                     if (written == frames.size) {
