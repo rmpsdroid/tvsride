@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -50,7 +51,7 @@ class RideService : android.app.Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var bridge: NavigationBridge? = null
-    private var ble: ScooterBleService? = null
+    @Volatile private var ble: ScooterBleService? = null
     private var linkJob: Job? = null
     private var lastModel: VehicleModel = VehicleModel.NTORQ
     private var lastAddress: String? = null
@@ -60,7 +61,7 @@ class RideService : android.app.Service() {
     private var lastCallSwitch = 0
     private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
-    private var tearingDown = false
+    @Volatile private var tearingDown = false
     private var linkWakeLock: android.os.PowerManager.WakeLock? = null
     private var reconnectWakeLock: android.os.PowerManager.WakeLock? = null
     private var hadLiveLink = false
@@ -309,7 +310,7 @@ class RideService : android.app.Service() {
             if (!alreadyUp && transport.adapter != null) {
                 scope.launch {
                     runCatching { transport.disconnect() }
-                    if (!tearingDown) scheduleReconnect(address, model)
+                    scheduleReconnect(address, model, transport)
                 }
             }
             return false
@@ -357,6 +358,8 @@ class RideService : android.app.Service() {
             }
             launch {
                 transport.state.collect { st ->
+                    synchronized(this@RideService) {
+                    if (ble !== transport || tearingDown) return@collect
                     Session.onConnection(st, model, address)
                     Log.d(TAG, "state -> $st")
                     when (st) {
@@ -394,9 +397,10 @@ class RideService : android.app.Service() {
                                     recordParkedIfPossible()
                                 }
                             }
-                            scheduleReconnect(address, model)
+                            scheduleReconnect(address, model, transport)
                         }
                         else -> Unit
+                    }
                     }
                 }
             }
@@ -682,9 +686,15 @@ class RideService : android.app.Service() {
                 val frames = driver.buildCallerFrames(number, alert.callerCountryCode, name)
                 if (frames.isNotEmpty()) {
                     var written = 0
-                    for (frame in frames) {
-                        if (transport.write(frame)) written++
+                    val startedAt = android.os.SystemClock.elapsedRealtime()
+                    for ((index, frame) in frames.withIndex()) {
+                        val accepted = transport.write(frame)
+                        if (accepted) written++
+                        // Header metadata only; never log caller bytes or text.
+                        val header = frame.take(2).joinToString("") { "%02X".format(it.toInt() and 0xFF) }
+                        Log.i(TAG, "caller TX ${index + 1}/${frames.size} header=$header bytes=${frame.size} accepted=$accepted")
                     }
+                    Log.i(TAG, "caller TX elapsed=${android.os.SystemClock.elapsedRealtime() - startedAt}ms; cluster rendering unverified")
                     if (written == frames.size) {
                         Log.i(TAG, "cluster call alert written ($written caller frames; details redacted)")
                     } else {
@@ -785,8 +795,9 @@ class RideService : android.app.Service() {
         }
     }
 
-    private fun scheduleReconnect(address: String, model: VehicleModel) {
-        if (tearingDown) return
+    @Synchronized
+    private fun scheduleReconnect(address: String, model: VehicleModel, expectedTransport: ScooterBleService? = ble) {
+        if (tearingDown || ble !== expectedTransport) return
         val currentState = ble?.state?.value
         if (currentState == ConnectionState.CONNECTED ||
             currentState == ConnectionState.CONNECTING ||
@@ -815,25 +826,25 @@ class RideService : android.app.Service() {
                 if (protectRetry) " (bounded wake lock)" else "",
         )
 
-        reconnectJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext[Job]
             var retryAgain = false
             try {
                 delay(wait)
-                if (tearingDown) return@launch
-                val active = ble?.state?.value
-                if (active == ConnectionState.CONNECTED ||
-                    active == ConnectionState.CONNECTING ||
-                    active == ConnectionState.SCANNING
-                ) return@launch
-
-                val started = connect(address, model, fromReconnect = true)
-                if (!started) {
-                    Log.w(TAG, "reconnect attempt #${attempt + 1} could not start")
-                    retryAgain = true
-                    return@launch
+                val transport = synchronized(this@RideService) {
+                    if (tearingDown || reconnectJob !== owner) return@launch
+                    val active = ble?.state?.value
+                    if (active == ConnectionState.CONNECTED ||
+                        active == ConnectionState.CONNECTING ||
+                        active == ConnectionState.SCANNING
+                    ) return@launch
+                    if (!connect(address, model, fromReconnect = true)) {
+                        Log.w(TAG, "reconnect attempt #${attempt + 1} could not start")
+                        retryAgain = true
+                        return@launch
+                    }
+                    ble
                 }
-
-                val transport = ble
                 val terminal = if (transport == null) null else withTimeoutOrNull(CONNECT_ATTEMPT_TIMEOUT_MS) {
                     transport.state.first {
                         it == ConnectionState.CONNECTED || it == ConnectionState.DISCONNECTED
@@ -847,15 +858,24 @@ class RideService : android.app.Service() {
                     Log.i(TAG, "reconnect attempt #${attempt + 1} connected")
                 }
             } finally {
-                releaseReconnectWakeLock()
-                if (retryAgain && !tearingDown) {
-                    reconnectJob = null
-                    scheduleReconnect(address, model)
+                synchronized(this@RideService) {
+                    // A cancelled retry must not release a newer retry's wake
+                    // lock, clear its job or schedule work for an old vehicle.
+                    if (reconnectJob === owner) {
+                        reconnectJob = null
+                        releaseReconnectWakeLock()
+                        if (retryAgain && !tearingDown) {
+                            scheduleReconnect(address, model)
+                        }
+                    }
                 }
             }
         }
+        reconnectJob = job
+        job.start()
     }
 
+    @Synchronized
     private fun teardown() {
         tearingDown = true
         reconnectJob?.cancel()
