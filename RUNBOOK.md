@@ -19,7 +19,7 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Previous verified product build | [Android #104](https://github.com/rmpsdroid/tvsride/actions/runs/46152810228), success, 2026-11-28 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
 | Latest CI / owner-reported field APK | [Android #107](https://github.com/rmpsdroid/tvsride/actions/runs/46364092047), success; documentation-only rebuild of #105; log explicitly identifies r105 | 
-| Next gate | Official notification reference completed; implement ringing-only lifecycle and investigate Jupiter-specific activation/format and missed-call counter; CALL-01 remains open |
+| Next gate | #113 Phase 1A: verify CI and test ring-only lifecycle/identity on Jupiter; native activation still open |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -127,6 +127,8 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#106](https://github.com/rmpsdroid/tvsride/actions/runs/46364058504) | 2026-11-30 | `ea38bbf` runbook only | Passed | No new application logic |
 | [#107](https://github.com/rmpsdroid/tvsride/actions/runs/46364092047) | 2026-11-30 | `b74ef27` AGENTS runbook rule only | Passed tests, APK, permissions; artifact 15351602085 | Owner reports caller display FAIL; log contains r105 marker; duplicate-connect guard observed |
 
+| [#113](https://github.com/rmpsdroid/tvsride/actions/runs/46451196698) | 2026-11-30 | `56f7c97` SIM ringing-only lifecycle, caller identity merge, TX sub-ID diagnostics | Failed | Pending |
+
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
 **Current artifact:** open #105 → Artifacts → `app-debug`; ZIP artifact digest (not APK digest) `sha256:2b31805ce8baea385a63b3fa44139740c2d7d4e2d1406bd590f8a52d216a1aed`. Artifact expiry reported by GitHub: 2027-02-28. Never download an unrelated upstream APK.
@@ -222,6 +224,16 @@ Reviewed the owner's 33.9-second stationary cluster video at one-second interval
 New source correlation: Keepalive.build has an existing missedCalls argument defaulting to zero and encodes it at byte 10 of the clock-bearing mobile-data frame. JupiterDriver.buildPing does not supply a nonzero value and RideService does not acquire a missed-call count. Investigate stock model-specific sender and semantics before wiring this field; do not invent count, force an unverified activation flag or assume every rejected call counts as missed. Preserve the user's missed/outgoing opt-in and runtime permission requirements. The green handset icon preceding the caller text is another useful activation clue, not proof of a specific wire byte.
 
 Next product scope: incoming SIM number/name during RINGING, clear on answer/reject/end, preserve richer identity within a call, investigate native activation and missed-call count as separate features. SMS/WhatsApp remain independent best-effort enhancements; do not replace our existing message text-row path with unverified upstream SMS framing. Prioritize CALL-01, then validate native missed calls and message readability separately. No need to repeat the completed official call/SMS/WhatsApp tests before proceeding; no packet capture or code changes in this documentation update.
+
+### Phase 1A — incoming SIM lifecycle and identity (Android #113)
+
+- Product commit [56f7c97](https://github.com/rmpsdroid/tvsride/commit/56f7c97704e5b549de785ba3895064c9a87c4b11); [Android #113](https://github.com/rmpsdroid/tvsride/actions/runs/46451196698), CI Failed; artifact not yet verified. Hardware pending.
+- Incoming phone-source alerts now require an observed mirrored RINGING state. OFFHOOK/IDLE cancel delayed fallback and remove incoming banner; subsequent generic phone notifications outside ringing are suppressed. Non-SIM and explicitly opted-in missed/outgoing notifications retain separate paths.
+- Within a ringing interval, compatible updates retain caller number/country/name and use a stable key; conflicting known identities replace rather than inherit. Caller Person telephone URI considered alongside existing extras. Six pure JVM merge tests added. Lifecycle transitions and notification/callback order still need field validation; notification posted before RINGING may be ignored, and no SIM banner is generated if the phone-state monitor is unavailable.
+- Caller TX logs now include 21-byte 5B43 sub-ID, count, length and local acceptance without raw identity. No change to Jupiter caller builder, keepalive, BLE transport, clock, telemetry, calibration, message replay or permissions.
+- Reference notes contain conflicting model-specific keepalive interpretations; no verified stock Jupiter activation sequence or capture is available. Native caller display remains unresolved until tested. A two-line synthetic diagnostic panel/text fallback experiment and native missed-call field integration are deferred to separate controlled changes; this build is the Android-side isolation step.
+
+Hardware test: disable official app, verify TVSRide Phone/Contacts/Call logs and notification listener grants, connect while parked, test unsaved and saved incoming calls, answer/reject, and confirm no stale popup. Record exact test time and whether green handset icon or caller text appears; export redacted diagnostics. If still absent, compare the supported native caller sequence with a bounded synthetic text-row diagnostic, not a guessed keepalive byte.
 
 ## 6. Open issues and priorities
 
@@ -339,4 +351,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from #107 field report / #105 application logic and the successful official TVS Connect A/B baseline: implement and validate incoming-ring-only lifecycle and investigate model-specific activation. CALL-01 and BLE-01 remain open.**
+**Resume from Phase 1A (#113, source 56f7c97). Confirm actual CI status, then test on Jupiter. CALL-01, CALL-02 and BLE-01 remain open.**
