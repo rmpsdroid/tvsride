@@ -178,6 +178,14 @@ Owner reports incoming call still does not appear on the Jupiter 110. GitHub con
 
 Next gate: stationary stock TVS Connect A/B call test (one BLE client at a time), record whether a saved/unsaved caller actually displays and whether message text displays in TVSRide. If available, compare a privacy-safe model-specific reference capture or vendor sender analysis (no real caller bytes in GitHub). If stock app works, compare activation and caller frames before changing wire protocol. Do not issue another unchanged APK as a fix. If stock test is unavailable, use a clearly labeled diagnostic build to isolate structured versus existing text-row alerts and caller identity downgrade.
 
+### 2026-11-30 — owner clarification: SMS visible briefly
+
+- Official TVS Connect has not yet been tested by the owner. No stock-app comparison result exists.
+- The owner has seen a few SMS notifications physically appear on the Jupiter 110 cluster, but only as a brief flash, too short to read. This is positive visual evidence that at least some message alerts render; it does not establish their content, both rows, exact duration, or the WhatsApp display path. Exact build/time of those SMS observations was not specified.
+- Current message replay is three sends spaced 1.5 seconds apart, after a 250 ms debounce. Those are phone-side submission timings, not a guarantee of on-screen dwell. Inspect the cluster's display arbitration / text row behavior and compare a short synthetic SMS and WhatsApp message separately while parked; note visible duration, whether flashes recur, and whether normal economy screen replaces the alert. Avoid indefinite replay or distracting long messages.
+- CALL-01 remains open. A stock-app baseline is recommended (one BLE client at a time), but not required to continue investigating code. If stock caller ID works, compare activation and framing; if it also fails, check vehicle/app configuration and firmware support. Do not infer a missing call activation byte from message rendering alone.
+- Candidate next controlled changes, not yet implemented: preserve richer caller fields within the same active call, distinguish name-only caller records from complete records, and evaluate an existing text-row fallback without changing keepalive byte semantics. Test message dwell separately rather than bundling unverified protocol changes.
+
 ## 6. Open issues and priorities
 
 | ID | Priority | Issue / next action | Closure evidence |
@@ -185,7 +193,7 @@ Next gate: stationary stock TVS Connect A/B call test (one BLE client at a time)
 | CALL-01 | P0 | SIM incoming caller popup absent after #107 field report; local TX accepted during stable link. Compare stock app behavior and Jupiter-specific activation / caller sequence; check missing number/country and later identity downgrade; avoid guessed keepalive bytes. | Visual popup during ring plus correct clear; timestamp-matched log |
 | BLE-01 | P0 | Repeated status 147 / occasional 133 and reconnect race; verify same-vehicle dedup, retry ownership, companion presence, screen-off and ignition cycle. Distinguish real out-of-range from unexpected drops. | Controlled tests with one connection owner, correct recovery and no unexplained duplicate attempts |
 | CALL-02 | P1 | Caller details may become less complete in later Samsung notifications; missed/outgoing labels and post-IDLE stale alert behavior need regression coverage. | No lost caller info or stale popup; opt-ins behave as intended |
-| MSG-01 | P1 | Jupiter message rows, repeat, reconnect queue and priority relative to call not visually verified. | Sender/body (if enabled) correct; no call interruption; clear/expiry correct |
+| MSG-01 | P1 | Owner has seen some SMS flash too briefly to read; exact content, dwell, WhatsApp, repeat and priority not verified. | Readable short alert while parked; sender/body (if enabled) correct; no call interruption; clear/expiry correct |
 | TEL-01 | P1 | MIL discrepancy and zero coolant reading; verify ignition states, firmware fields and unsupported/sentinel handling. | Matched readings or truthful unavailable labels, supported by model evidence |
 | TEL-02 | P1 | Fuel segments, moving speed/RPM, trip distance and economy/range freshness. | Timestamp-matched real readings; no double scaling or invented zeros |
 | CLK-01 | P1 | Clock observed matching once; test resync after ignition/reconnect and AM/PM. | Repeated visual comparison before/after known changes, safe log metadata |
