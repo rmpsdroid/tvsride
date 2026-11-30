@@ -2,6 +2,8 @@ package dev.tvsopen.session
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionCallLifecycleTest {
@@ -13,8 +15,8 @@ class SessionCallLifecycleTest {
     @Test
     fun notificationRemovalDoesNotClearAnActiveSimCall() {
         resetSession()
-        Session.setSimCallActive(true)
-        Session.onAlert(
+        Session.setSimCallRinging(true)
+        Session.onSimIncomingAlert(
             ClusterAlert(
                 kind = ClusterAlert.Kind.CALL,
                 title = "Incoming call",
@@ -25,15 +27,15 @@ class SessionCallLifecycleTest {
         Session.clearAlert("samsung-call-notification")
 
         assertEquals(ClusterAlert.Kind.CALL, Session.alert.value?.kind)
-        Session.clearActiveCall()
+        Session.setSimCallRinging(false)
         assertNull(Session.alert.value)
     }
 
     @Test
     fun messageDoesNotReplaceAnActiveCallAndIsRestoredAfterCallEnds() {
         resetSession()
-        Session.setSimCallActive(true)
-        Session.onAlert(
+        Session.setSimCallRinging(true)
+        Session.onSimIncomingAlert(
             ClusterAlert(
                 kind = ClusterAlert.Kind.CALL,
                 title = "Alice",
@@ -53,7 +55,7 @@ class SessionCallLifecycleTest {
 
         assertEquals(ClusterAlert.Kind.CALL, Session.alert.value?.kind)
 
-        Session.clearActiveCall()
+        Session.setSimCallRinging(false)
 
         assertEquals(ClusterAlert.Kind.MESSAGE, Session.alert.value?.kind)
         assertEquals("Bob", Session.alert.value?.messageSender)
@@ -62,8 +64,8 @@ class SessionCallLifecycleTest {
     @Test
     fun messageRemovedDuringCallIsNotRestoredAfterCallEnds() {
         resetSession()
-        Session.setSimCallActive(true)
-        Session.onAlert(
+        Session.setSimCallRinging(true)
+        Session.onSimIncomingAlert(
             ClusterAlert(
                 kind = ClusterAlert.Kind.CALL,
                 title = "Alice",
@@ -79,7 +81,7 @@ class SessionCallLifecycleTest {
         )
 
         Session.clearAlert("whatsapp-message")
-        Session.clearActiveCall()
+        Session.setSimCallRinging(false)
 
         assertNull(Session.alert.value)
     }
@@ -99,5 +101,53 @@ class SessionCallLifecycleTest {
         Session.clearAlert("voip-call-notification")
 
         assertNull(Session.alert.value)
+    }
+
+    @Test
+    fun answeredCallSuppressesLateNotificationAndFallback() {
+        resetSession()
+        val alert = ClusterAlert(ClusterAlert.Kind.CALL, "Test", callerName = "Test")
+        Session.setSimCallRinging(true)
+        assertTrue(Session.onSimIncomingAlert(alert))
+        Session.setSimCallRinging(false)
+        assertNull(Session.alert.value)
+        assertFalse(Session.onSimIncomingAlert(alert))
+        assertFalse(Session.onSimIncomingAlert(alert, fallbackOnly = true))
+        assertNull(Session.alert.value)
+    }
+
+    @Test
+    fun secondRingingIntervalDoesNotInheritOldNumber() {
+        resetSession()
+        Session.setSimCallRinging(true)
+        Session.onSimIncomingAlert(ClusterAlert(ClusterAlert.Kind.CALL, "First",
+            callerNumber = "2025550147", callerCountryCode = "1"))
+        Session.setSimCallRinging(false)
+        Session.setSimCallRinging(true)
+        Session.onSimIncomingAlert(ClusterAlert(ClusterAlert.Kind.CALL, "Second", callerName = "Second"))
+        assertNull(Session.alert.value?.callerNumber)
+        assertNull(Session.alert.value?.callerCountryCode)
+        Session.setSimCallRinging(false)
+    }
+
+    @Test
+    fun simStateDoesNotClearAnUnrelatedNotificationOnlyCall() {
+        resetSession()
+        val alert = ClusterAlert(ClusterAlert.Kind.CALL, "Test", key = "voip")
+        Session.onAlert(alert)
+        Session.setSimCallRinging(false)
+        assertEquals(alert, Session.alert.value)
+        Session.clearAlert("voip")
+    }
+
+    @Test
+    fun fallbackDoesNotReplaceRichCallerDetails() {
+        resetSession()
+        Session.setSimCallRinging(true)
+        Session.onSimIncomingAlert(ClusterAlert(ClusterAlert.Kind.CALL, "Test", callerName = "Test"))
+        assertFalse(Session.onSimIncomingAlert(
+            ClusterAlert(ClusterAlert.Kind.CALL, "Incoming call"), fallbackOnly = true))
+        assertEquals("Test", Session.alert.value?.callerName)
+        Session.setSimCallRinging(false)
     }
 }
