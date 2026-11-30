@@ -18,7 +18,8 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Latest verified product build | [Android #105](https://github.com/rmpsdroid/tvsride/actions/runs/46360488003), success, 2026-11-30 |
 | Previous verified product build | [Android #104](https://github.com/rmpsdroid/tvsride/actions/runs/46152810228), success, 2026-11-28 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
-| Next gate | Install #105 (or a verified newer product build) and repeat stationary incoming SIM call + reconnect tests |
+| Latest CI / owner-reported field APK | [Android #107](https://github.com/rmpsdroid/tvsride/actions/runs/46364092047), success; documentation-only rebuild of #105; log explicitly identifies r105 | 
+| Next gate | Stock-app A/B call test and model-specific activation / caller format investigation; CALL-01 remains open |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -123,6 +124,9 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#104](https://github.com/rmpsdroid/tvsride/actions/runs/46152810228) | 2026-11-28 | [`94cc940`](https://github.com/rmpsdroid/tvsride/commit/94cc9407ffc6aa1c5caa3d13bf2cac9428fbbefc) duplicate connect policy + OFFHOOK | Passed tests, APK, permissions; artifact 15266208797 | Pending |
 | [#105](https://github.com/rmpsdroid/tvsride/actions/runs/46360488003) | 2026-11-30 | [`e69fd9a`](https://github.com/rmpsdroid/tvsride/commit/e69fd9afcc36b41a26f5555adf9d3ac5106f5b25) retry ownership + caller TX traces | Passed tests, APK, permissions; artifact 15350211547 | Pending |
 
+| [#106](https://github.com/rmpsdroid/tvsride/actions/runs/46364058504) | 2026-11-30 | `ea38bbf` runbook only | Passed | No new application logic |
+| [#107](https://github.com/rmpsdroid/tvsride/actions/runs/46364092047) | 2026-11-30 | `b74ef27` AGENTS runbook rule only | Passed tests, APK, permissions; artifact 15351602085 | Owner reports caller display FAIL; log contains r105 marker; duplicate-connect guard observed |
+
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
 **Current artifact:** open #105 → Artifacts → `app-debug`; ZIP artifact digest (not APK digest) `sha256:2b31805ce8baea385a63b3fa44139740c2d7d4e2d1406bd590f8a52d216a1aed`. Artifact expiry reported by GitHub: 2027-02-28. Never download an unrelated upstream APK.
@@ -159,11 +163,26 @@ Reported symptom: a real incoming SIM call did not display on the cluster. A lon
 
 #104 addresses duplicate connection requests and OFFHOOK lifetime. #105 further isolates retry ownership and adds logs of caller frame headers, counts, byte lengths, local acceptance and elapsed time. The missing caller display remains open even if reconnect behavior improves.
 
+### 2026-11-30 — #107 field report (application logic equivalent to #105)
+
+Owner reports incoming call still does not appear on the Jupiter 110. GitHub confirmed #106 and #107 are successful documentation-only builds (runbook and AGENTS respectively); no caller or BLE source changes after #105. The rotated redacted export includes an explicit service creation version `0.2.9-r105.4b77182` at 11:38:05; no r107 startup marker is present. The owner identifies the installed APK as #107; do not attribute every historical event to that APK.
+
+- 16:09:24.445 RINGING; Samsung notification 16:09:24.802 has name but no national number or country code. All three `5B43` 21-byte caller frames accepted at 16:09:24.804/.924 and 16:09:25.045 (242 ms total). OFFHOOK 16:09:34.583, IDLE 16:09:41.641, two clear frames accepted 16:09:41.774. No logged disconnect in this call.
+- 16:09:13 OFFHOOK-only event: number, country and name initially available; all three caller frames accepted. At 16:09:15 a later notification loses number and country, yet sends three more frames, potentially overwriting a richer caller record with blank fields. This is a separate reproducible data-lifecycle problem; physical rendering remains unverified.
+- 17:48:25.768 OFFHOOK (not a logged ringing event); caller name available, number/country missing. Three frames accepted in 243 ms; IDLE 17:49:18.952; two clear frames at 17:49:19.081. Link ready 17:45:51.990 and next disconnect 17:53:15.501, so reconnect delay cannot explain all failed call displays. The exact owner-observed missed popup timestamp is not independently established.
+- Duplicate connect suppression is observed (e.g. 17:45:51.620 and 17:53:22.004). Reconnect succeeds afterward. Status 147 still recurs; 50 scheduled retry attempts during an extended unavailable period, with monotonic backoff to 180 seconds; ignition and proximity context not supplied. Do not equate every out-of-range attempt with an unexpected drop.
+- Older rotated section: missed-call notification after IDLE at 12:06:14.914 creates another caller alert at 12:06:15.157; later message notifications appear without corresponding replay. Investigate missed-call alert lifetime and message starvation; older segment is not confirmed as #107.
+- Physical photos: cluster Bluetooth icon visible, one shows CONNECTION SUCCESSFUL, the other normal AVG ECONOMY 50 screen. Stationary speed 0, odometer 9323.3 and 9324.5 km, range 124 and 122 km respectively; no simultaneous app telemetry screenshot, so comparison remains unverified. Amber MIL is visible in the connection photo; engine/ignition context unknown. Clock display alone does not establish synchronization.
+
+**Revised CALL-01 diagnosis:** Android detection and local BLE submission proven in stable-link windows; end-to-end caller display still fails per owner. The redacted export does not prove bytes arrived or firmware rendered them. `ClusterFrames.callerFrames` constructs sub 01/03 even with empty number/country; name-only calls go through that path. `Session.onAlert` replaces entire caller records, allowing less complete updates. `DashState.incomingCall` is not supplied by RideService and the actual Jupiter `Keepalive.build` uses byte 3 for overspeed and byte 4 for ambient temperature, whereas a different official-layout `PacketBuilder.mobileData` has call-status byte 4. Do not insert that flag into the Jupiter keepalive by guessing; obtain model-specific reference/capture first. Check caller payload framing, activation flags and inter-packet sequencing against the model-specific stock implementation. A name-only text-row fallback using the existing builder could be a controlled test, not a proven fix.
+
+Next gate: stationary stock TVS Connect A/B call test (one BLE client at a time), record whether a saved/unsaved caller actually displays and whether message text displays in TVSRide. If available, compare a privacy-safe model-specific reference capture or vendor sender analysis (no real caller bytes in GitHub). If stock app works, compare activation and caller frames before changing wire protocol. Do not issue another unchanged APK as a fix. If stock test is unavailable, use a clearly labeled diagnostic build to isolate structured versus existing text-row alerts and caller identity downgrade.
+
 ## 6. Open issues and priorities
 
 | ID | Priority | Issue / next action | Closure evidence |
 | --- | --- | --- | --- |
-| CALL-01 | P0 | SIM incoming caller popup absent; test #105 while link stable, compare saved/unsaved/withheld caller, ringing/answered/ended; inspect safe TX trace. If still absent, compare against known-good stock app/capture using owner's hardware and synthetic caller details. Investigate activation state, sequence, field handling and timing before changing packets. | Visual popup during ring plus correct clear; timestamp-matched log |
+| CALL-01 | P0 | SIM incoming caller popup absent after #107 field report; local TX accepted during stable link. Compare stock app behavior and Jupiter-specific activation / caller sequence; check missing number/country and later identity downgrade; avoid guessed keepalive bytes. | Visual popup during ring plus correct clear; timestamp-matched log |
 | BLE-01 | P0 | Repeated status 147 / occasional 133 and reconnect race; verify same-vehicle dedup, retry ownership, companion presence, screen-off and ignition cycle. Distinguish real out-of-range from unexpected drops. | Controlled tests with one connection owner, correct recovery and no unexplained duplicate attempts |
 | CALL-02 | P1 | Caller details may become less complete in later Samsung notifications; missed/outgoing labels and post-IDLE stale alert behavior need regression coverage. | No lost caller info or stale popup; opt-ins behave as intended |
 | MSG-01 | P1 | Jupiter message rows, repeat, reconnect queue and priority relative to call not visually verified. | Sender/body (if enabled) correct; no call interruption; clear/expiry correct |
@@ -274,4 +293,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from #105: validate the incoming SIM call display and reconnect behavior on the physical Jupiter 110 before claiming either issue fixed.**
+**Resume from #107 field report / #105 application logic: investigate CALL-01 using stable-link evidence and model-specific activation comparison. BLE-01 remains open; deduplication is observed but long-term stability is not verified.**
