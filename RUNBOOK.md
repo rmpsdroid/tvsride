@@ -19,7 +19,7 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Previous verified product build | [Android #104](https://github.com/rmpsdroid/tvsride/actions/runs/46152810228), success, 2026-11-28 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
 | Latest CI / owner-reported field APK | [Android #107](https://github.com/rmpsdroid/tvsride/actions/runs/46364092047), success; documentation-only rebuild of #105; log explicitly identifies r105 | 
-| Next gate | Official-app caller display verified; implement ringing-only lifecycle and investigate Jupiter-specific caller activation/format; CALL-01 remains open |
+| Next gate | Official notification reference completed; implement ringing-only lifecycle and investigate Jupiter-specific activation/format and missed-call counter; CALL-01 remains open |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -213,6 +213,16 @@ Reviewed [athulkrishna2015/TVSRideCompanion v0.3.3](https://github.com/athulkris
 
 Decision: selective ports with regression tests, not wholesale upstream merge. Keep PR #3, existing UX, privacy, CI-only build policy, and hardware evidence. Caller display remains priority; no new APK from this review. Individual commits/files reviewed selectively, not a complete line-by-line audit of all upstream changes.
 
+### 2026-11-30 — official app notification reference completed (video and owner report)
+
+Owner reports no SMS, WhatsApp text or WhatsApp video-call notification appeared on the cluster with official TVS Connect, including after changing the default SMS app. These are negative results under the tested configuration, not evidence that every version/model/configuration lacks those features. Earlier TVSRide observation of some SMS flashes remains separate positive-but-incomplete hardware evidence.
+
+Reviewed the owner's 33.9-second stationary cluster video at one-second intervals (relative to video start; actual caller digits omitted). 0–1 s: AVG ECONOMY with green phone icon. 2–8 s: CALL FROM and unsaved national number. 9–19 s: native two-line missed-call counter showing 02 and scrolling MISSED CALLS. 20–23 s: normal AVG ECONOMY screen (green handset visible again in parts of this interval). 24–33 s: CALL FROM and saved contact label. The missed-call display persists roughly 11 seconds; transitions are approximate, not measured from phone event timestamps. Final ringing sequence is still visible at video end, so answer/clear behavior is supported by the owner's earlier report, not by the ending of this clip. The clip does not distinguish rejected from unanswered calls or establish how the missed-call count was obtained.
+
+New source correlation: Keepalive.build has an existing missedCalls argument defaulting to zero and encodes it at byte 10 of the clock-bearing mobile-data frame. JupiterDriver.buildPing does not supply a nonzero value and RideService does not acquire a missed-call count. Investigate stock model-specific sender and semantics before wiring this field; do not invent count, force an unverified activation flag or assume every rejected call counts as missed. Preserve the user's missed/outgoing opt-in and runtime permission requirements. The green handset icon preceding the caller text is another useful activation clue, not proof of a specific wire byte.
+
+Next product scope: incoming SIM number/name during RINGING, clear on answer/reject/end, preserve richer identity within a call, investigate native activation and missed-call count as separate features. SMS/WhatsApp remain independent best-effort enhancements; do not replace our existing message text-row path with unverified upstream SMS framing. Prioritize CALL-01, then validate native missed calls and message readability separately. No need to repeat the completed official call/SMS/WhatsApp tests before proceeding; no packet capture or code changes in this documentation update.
+
 ## 6. Open issues and priorities
 
 | ID | Priority | Issue / next action | Closure evidence |
@@ -220,7 +230,8 @@ Decision: selective ports with regression tests, not wholesale upstream merge. K
 | CALL-01 | P0 | TVSRide caller popup absent; official TVS Connect displays number/name on the same cluster. Compare Jupiter-specific activation and caller sequence; fix incomplete caller identity and ringing lifecycle; avoid guessed keepalive bytes. | CALL FROM + number/name while ringing; normal dashboard on answer/reject/end; no stale popup; timestamp-matched log |
 | BLE-01 | P0 | Repeated status 147 / occasional 133 and reconnect race; verify same-vehicle dedup, retry ownership, companion presence, screen-off and ignition cycle. Distinguish real out-of-range from unexpected drops. | Controlled tests with one connection owner, correct recovery and no unexplained duplicate attempts |
 | CALL-02 | P1 | Rich caller details can be overwritten; previous OFFHOOK retention differs from stock behavior. Cancel delayed fallback on answer; suppress active-call notification redisplay; scope identity to current call; preserve missed/outgoing opt-ins. | No lost caller info during ringing or stale popup after answer/IDLE; opt-ins behave as intended |
-| MSG-01 | P1 | Owner has seen some SMS flash too briefly to read; exact content, dwell, WhatsApp, repeat and priority not verified. | Readable short alert while parked; sender/body (if enabled) correct; no call interruption; clear/expiry correct |
+| CALL-03 | P1 | Official cluster displays native missed-call count with scrolling text for roughly 11 seconds; fork keepalive missedCalls field defaults to zero. Verify semantics and count source, respect opt-in. | Correct count, bounded native display and automatic restoration, no stale/invented count |
+| MSG-01 | P1 | Owner has seen some TVSRide SMS flash too briefly to read; official app did not display SMS/WhatsApp text/video calls in tested configuration. Exact content, dwell, WhatsApp, repeat and priority not verified. | Readable short alert while parked; sender/body (if enabled) correct; no call interruption; clear/expiry correct |
 | TEL-01 | P1 | MIL discrepancy and zero coolant reading; verify ignition states, firmware fields and unsupported/sentinel handling. | Matched readings or truthful unavailable labels, supported by model evidence |
 | TEL-02 | P1 | Fuel segments, moving speed/RPM, trip distance and economy/range freshness. | Timestamp-matched real readings; no double scaling or invented zeros |
 | CLK-01 | P1 | Clock observed matching once; test resync after ignition/reconnect and AM/PM. | Repeated visual comparison before/after known changes, safe log metadata |
