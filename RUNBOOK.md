@@ -19,7 +19,7 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Previous verified product build | [Android #104](https://github.com/rmpsdroid/tvsride/actions/runs/46152810228), success, 2026-11-28 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
 | Latest CI / owner-reported field APK | [Android #107](https://github.com/rmpsdroid/tvsride/actions/runs/46364092047), success; documentation-only rebuild of #105; log explicitly identifies r105 | 
-| Next gate | Stock-app A/B call test and model-specific activation / caller format investigation; CALL-01 remains open |
+| Next gate | Official-app caller display verified; implement ringing-only lifecycle and investigate Jupiter-specific caller activation/format; CALL-01 remains open |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -186,13 +186,27 @@ Next gate: stationary stock TVS Connect A/B call test (one BLE client at a time)
 - CALL-01 remains open. A stock-app baseline is recommended (one BLE client at a time), but not required to continue investigating code. If stock caller ID works, compare activation and framing; if it also fails, check vehicle/app configuration and firmware support. Do not infer a missing call activation byte from message rendering alone.
 - Candidate next controlled changes, not yet implemented: preserve richer caller fields within the same active call, distinguish name-only caller records from complete records, and evaluate an existing text-row fallback without changing keepalive byte semantics. Test message dwell separately rather than bundling unverified protocol changes.
 
+### 2026-11-30 — official TVS Connect A/B baseline: caller display PASS
+
+Owner disabled TVSRide, installed/connected the official TVS Connect app, and tested incoming SIM calls while stationary on the same Jupiter 110.
+
+- Unsaved caller: physical cluster showed row 1 `CALL FROM`, row 2 the caller's number.
+- After saving the same number as a test contact, a subsequent incoming call showed row 1 `CALL FROM`, row 2 the saved contact name.
+- On answering, the cluster returned to the normal average-economy screen; no connected-call banner or call-duration timer was displayed. This supersedes the previous assumption that an incoming caller banner should persist until IDLE.
+- Official app's Android permissions screen showed Call logs, Contacts and accounts, Phone, Nearby devices, Notifications, Location and Physical activity allowed. This establishes the official app's granted permission groups, not TVSRide's runtime grants, nor which API the official app used. TVSRide already declares READ_PHONE_STATE, READ_CALL_LOG and READ_CONTACTS; check actual grants and caller extraction before adding permissions. Posting notifications is distinct from notification-listener access.
+- No official SMS/WhatsApp comparison result or reference BLE capture supplied. Photos prove the physical behavior, not the wire format. Do not publish the original photos, real number, or any device/location identifiers.
+
+**Implication:** CALL-01 is a TVSRide interoperability failure on a demonstrably caller-capable cluster, not an unsupported hardware feature. Target the observed stock behavior for cellular incoming calls: show caller number or contact name while RINGING; on OFFHOOK or IDLE cancel any delayed fallback, clear the incoming banner, and prevent subsequent in-call notification updates from reopening it. Do not treat OFFHOOK alone as incoming ringing. Preserve separate handling for missed/outgoing opt-ins and non-SIM notification sources; guard against cross-call identity reuse and retain richer fields only within the same call.
+
+Next implementation proposal: use existing permission grants and caller notification metadata (including a telephone URI if exposed) to improve identity acquisition, add lifecycle/identity regression tests, and compare the Jupiter-specific stock sender activation and caller sequence using permitted local analysis. If reference bytes are unavailable, use a bounded diagnostic text-row fallback with `CALL FROM` and the real available name/number, clearly labeled experimental; never fabricate a number or write guessed keepalive fields. Keep current BLE, clock, telemetry and vehicle-control layouts unchanged. No new product code or APK is claimed by this field-evidence entry.
+
 ## 6. Open issues and priorities
 
 | ID | Priority | Issue / next action | Closure evidence |
 | --- | --- | --- | --- |
-| CALL-01 | P0 | SIM incoming caller popup absent after #107 field report; local TX accepted during stable link. Compare stock app behavior and Jupiter-specific activation / caller sequence; check missing number/country and later identity downgrade; avoid guessed keepalive bytes. | Visual popup during ring plus correct clear; timestamp-matched log |
+| CALL-01 | P0 | TVSRide caller popup absent; official TVS Connect displays number/name on the same cluster. Compare Jupiter-specific activation and caller sequence; fix incomplete caller identity and ringing lifecycle; avoid guessed keepalive bytes. | CALL FROM + number/name while ringing; normal dashboard on answer/reject/end; no stale popup; timestamp-matched log |
 | BLE-01 | P0 | Repeated status 147 / occasional 133 and reconnect race; verify same-vehicle dedup, retry ownership, companion presence, screen-off and ignition cycle. Distinguish real out-of-range from unexpected drops. | Controlled tests with one connection owner, correct recovery and no unexplained duplicate attempts |
-| CALL-02 | P1 | Caller details may become less complete in later Samsung notifications; missed/outgoing labels and post-IDLE stale alert behavior need regression coverage. | No lost caller info or stale popup; opt-ins behave as intended |
+| CALL-02 | P1 | Rich caller details can be overwritten; previous OFFHOOK retention differs from stock behavior. Cancel delayed fallback on answer; suppress active-call notification redisplay; scope identity to current call; preserve missed/outgoing opt-ins. | No lost caller info during ringing or stale popup after answer/IDLE; opt-ins behave as intended |
 | MSG-01 | P1 | Owner has seen some SMS flash too briefly to read; exact content, dwell, WhatsApp, repeat and priority not verified. | Readable short alert while parked; sender/body (if enabled) correct; no call interruption; clear/expiry correct |
 | TEL-01 | P1 | MIL discrepancy and zero coolant reading; verify ignition states, firmware fields and unsupported/sentinel handling. | Matched readings or truthful unavailable labels, supported by model evidence |
 | TEL-02 | P1 | Fuel segments, moving speed/RPM, trip distance and economy/range freshness. | Timestamp-matched real readings; no double scaling or invented zeros |
@@ -301,4 +315,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from #107 field report / #105 application logic: investigate CALL-01 using stable-link evidence and model-specific activation comparison. BLE-01 remains open; deduplication is observed but long-term stability is not verified.**
+**Resume from #107 field report / #105 application logic and the successful official TVS Connect A/B baseline: implement and validate incoming-ring-only lifecycle and investigate model-specific activation. CALL-01 and BLE-01 remain open.**
