@@ -1,7 +1,7 @@
 # TVSRide — Living engineering and field-test runbook
 
 Last substantive update: 2026-12-01 (IST).
-Maintainer baseline: Android CI build **#115**, source commit `cebaeb0`; field APK **#116** (same application logic).
+Maintainer baseline: Android CI build **#119**, source commit `8a40317`; last field APK #116.
 Product initiative: **TVSRide 2.0**; Android package `dev.tvsopen`; app version base `0.2.9` (the 2.0 name describes the UX initiative, not the APK version number).
 
 This is the handover and operational source of truth for the fork. Read it before starting any new TVSRide work, even in a new chat or development session. Update it whenever a new product build is available or hardware evidence changes. Detailed protocol, design and development references remain authoritative for their respective areas.
@@ -15,11 +15,11 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Reliability branch | `feat/call-reconnect-ride-fixes` — [PR #1](https://github.com/rmpsdroid/tvsride/pull/1), open draft |
 | Upstream feature port | [PR #2](https://github.com/rmpsdroid/tvsride/pull/2), merged into reliability branch |
 | Active UX and field-fix branch | `design/tvsride-2.0-ux-foundation` — [PR #3](https://github.com/rmpsdroid/tvsride/pull/3), open, stacked on PR #1 |
-| Latest verified product build | [Android #115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551), success, 2026-11-30 |
-| Previous verified product build | [Android #105](https://github.com/rmpsdroid/tvsride/actions/runs/46360488003), success, 2026-11-30 |
+| Latest verified product build | [Android #119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811), success, 2026-12-01 |
+| Previous verified product build | [Android #115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551), success, 2026-11-30 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
 | Latest CI / owner-reported field APK | [Android #116](https://github.com/rmpsdroid/tvsride/actions/runs/46451764905), success; installed r116.69b67db confirmed in log; caller/message display FAIL |
-| Next gate | #119 Phase 1B: verify CI before installing; native activation still open |
+| Next gate | Install #119 and run six parked cluster tests; native activation still open |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -131,11 +131,11 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551) | 2026-11-30 | `cebaeb0` migrate existing lifecycle tests and add four lifecycle regressions | Passed; artifact 15394681831 | Same app logic tested in #116 |
 | [#116](https://github.com/rmpsdroid/tvsride/actions/runs/46451764905) | 2026-11-30 | `2dda0a6` runbook only | Passed; artifact 15393803838 | Caller/message display FAIL; lifecycle partially verified in logs |
 | [#118](https://github.com/rmpsdroid/tvsride/actions/runs/46635213296) | 2026-12-01 | `f595896` six synthetic display tests; transient call summaries and message TX metadata | Failed | Pending / superseded candidate |
-| [#119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811) | 2026-12-01 | `8a40317` test driver and lifecycle regression corrections; diagnostic job ownership | In progress | Pending |
+| [#119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811) | 2026-12-01 | `8a40317` test driver and lifecycle regression corrections; diagnostic job ownership | Passed; artifact 15481701198 | Pending |
 
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
-**Current artifact:** #116 → Artifacts → `app-debug`; ZIP digest `sha256:c6583c3428960f41e6fa4a221340335cfac10e0cd1f0eed92438762cde427bd2`; expires 2027-02-28T15:33:53Z.
+**Current artifact:** #119 → Artifacts → `app-debug`; ZIP digest `sha256:61bcd259e6620f3cda98adfc253d8deef55d39a94b23c4e9584fe10e5f5a838b`; expires 2027-03-01T11:19:45Z.
 
 ## 5. Field evidence — Jupiter 110
 
@@ -255,7 +255,7 @@ Conclusion: CALL-01 remains FAIL on hardware despite complete identity and accep
 
 ### 2026-12-01 — Phase 1B: controlled Jupiter notification diagnostics
 
-Product commits [f595896](https://github.com/rmpsdroid/tvsride/commit/f5958964f90ae21e37e03437c9683e7d6b2a5805) and [8a40317](https://github.com/rmpsdroid/tvsride/commit/8a40317ca81dfe92d4c6e5781d52737006bcf1af). [Android #118](https://github.com/rmpsdroid/tvsride/actions/runs/46635213296): Failed; APK not verified. [Android #119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811): In progress; APK not verified. Use the latter candidate only if CI succeeds. Hardware pending. #118's initial test used a registry that may not be initialized in JVM tests; #119 constructs the Jupiter driver explicitly and adds missed-call regressions and diagnostic job ownership hardening.
+Product commits [f595896](https://github.com/rmpsdroid/tvsride/commit/f5958964f90ae21e37e03437c9683e7d6b2a5805) and [8a40317](https://github.com/rmpsdroid/tvsride/commit/8a40317ca81dfe92d4c6e5781d52737006bcf1af). [Android #118](https://github.com/rmpsdroid/tvsride/actions/runs/46635213296): Failed; APK not verified. [Android #119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811): Passed all CI checks; artifact 15481701198, ZIP digest sha256:61bcd259e6620f3cda98adfc253d8deef55d39a94b23c4e9584fe10e5f5a838b. Use #119, the successful candidate; #118 failed four unit tests because the test used the uninitialized registry. Hardware pending. #118's initial test used a registry that may not be initialized in JVM tests; #119 constructs the Jupiter driver explicitly and adds missed-call regressions and diagnostic job ownership hardening.
 
 Implemented Settings → Advanced & diagnostics → Cluster Testing. Six synthetic display tests: native number (01/03), name only (02 filtered from existing builder), complete (01/03/02), CALL FROM / TEST NUMBER text rows, SMS FROM TEST / HELLO single row-pair, and the same SMS three transmissions spaced 1.5 s. Native tests use existing builder with a reserved fictional number; they do not dial anything. Native clear uses the existing 01/03 empty frames; text clear uses empty text rows. Neither clear nor physical rendering is proven. Each test is bounded (five seconds observation after final submission) and does not replay on reconnect. UI requires owner confirmation parked, actual Jupiter 110 connection and navigation off. Service checks fresh zero-speed telemetry, idle monitored SIM state, no HUD/alert/pending message, navigation mirroring disabled and same connected transport; stops on failed guards or cancellation and attempts clear on that same connected transport only. No keepalive, calibration, rider-control or vehicle packet layout changes.
 
@@ -385,4 +385,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from Phase 1B #119 candidate after #116 field failure. Verify CI, run six parked tests and record actual display; CALL-01/02, BLE-01 and MSG-01 remain open.**
+**Resume from Phase 1B #119 candidate after #116 field failure. CI passed; run six parked tests and record actual display; CALL-01/02, BLE-01 and MSG-01 remain open.**
