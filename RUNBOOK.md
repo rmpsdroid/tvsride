@@ -19,7 +19,7 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Previous verified product build | [Android #115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551), success, 2026-11-30 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
 | Latest CI / owner-reported field APK | [Android #119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811); owner reports all native display tests no response and SMS inconsistent |
-| Next gate | Review #119 redacted TX/guard/clear logs and video when accessible; compare official Jupiter caller activation/framing if accepted but invisible |
+| Next gate | #119 confirms 54/54 synthetic writes accepted, 0/7 native caller visual successes; obtain official Jupiter reference activation/framing, investigate lingering message guard |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -131,7 +131,7 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551) | 2026-11-30 | `cebaeb0` migrate existing lifecycle tests and add four lifecycle regressions | Passed; artifact 15394681831 | Same app logic tested in #116 |
 | [#116](https://github.com/rmpsdroid/tvsride/actions/runs/46451764905) | 2026-11-30 | `2dda0a6` runbook only | Passed; artifact 15393803838 | Caller/message display FAIL; lifecycle partially verified in logs |
 | [#118](https://github.com/rmpsdroid/tvsride/actions/runs/46635213296) | 2026-12-01 | `f595896` six synthetic display tests; transient call summaries and message TX metadata | Failed | Pending / superseded candidate |
-| [#119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811) | 2026-12-01 | `8a40317` test driver and lifecycle regression corrections; diagnostic job ownership | Passed; artifact 15481701198 | Native display no response (3/3); SMS inconsistent; video/log review pending |
+| [#119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811) | 2026-12-01 | `8a40317` test driver and lifecycle regression corrections; diagnostic job ownership | Passed; artifact 15481701198 | Native display 0/7; 54/54 synthetic writes accepted; SMS inconsistent; video review pending |
 
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
@@ -275,6 +275,25 @@ Owner ran six synthetic diagnostics. Native number-only: no response; native nam
 
 Interpretation: all three reported native display variants failed; complete synthetic identity and omitting empty fields did not produce a visible response. If logs confirm successful submissions, focus shifts toward Jupiter-specific native activation/framing/sequence rather than Android caller metadata. Inconsistent text-row display remains separate; repeat count alone is not a demonstrated fix. Obtain the #119 redacted diagnostic export first and correlate test start/blocked/accepted/clear events. If accepted yet invisible, compare stock app BLE writes during a controlled stationary incoming SIM call, ideally from the current phone or another supported Android device. Prior October HCI snoop attempts on RMX3312 produced header-only captures (docs/CAPTURE.md); do not assume capture will work or require root. Keep raw Bluetooth/bugreport data local; extract only relevant sanitized cluster frames. No speculative keepalive or calibration writes. No new product build from this field report. CALL-01/02, MSG-01 and BLE-01 remain open.
 
+### 2026-12-01 — #119 diagnostic log confirmation
+
+Redacted export tvsride-20261201-185947.log (44,851 lines) explicitly identifies v0.2.9-r119.ee9f3d8 at lines 43682 and 44581. Counts below are limited to #119; prior r105/r116 rotated history is excluded.
+
+| Synthetic test | Runs with frames submitted | Local accepted frames | Owner visual result |
+| --- | --- | --- | --- |
+| NUMBER (01/03) | 3 | 6/6 | No response |
+| NAME (02 only) | 2 | 2/2 | No response |
+| COMPLETE (01/03/02) | 2 | 6/6 | No response |
+| TEXT (4C/63) | 9 | 18/18 | Video supplied, not independently decoded |
+| MESSAGE (4C/63) | 5 | 10/10 | Inconsistent |
+| MESSAGE_REPEAT (4C/63 x3) | 2 | 12/12 | Inconsistent |
+
+23 runs, 22 finished=true, one MESSAGE_REPEAT finished=false despite all six frames accepted and both clear frames accepted. All 54 test-frame submissions and all 46 clear-frame submissions reported accepted=true. These are local Android write results, not peripheral acknowledgments or evidence of rendering. Eleven further requests were blocked by the combined safety guard (reason not individually logged). No recorded disconnection during the first test group, 18:52:59.162 connected through 18:55:00.941 last single SMS test completed. Native trials 18:53:26.395 through 18:53:47.826 (lines 44185–44222), and 18:57:53.872 through 18:58:35.957 (lines 44642–44717). In total seven native trials with 14 accepted caller frames, zero reported physical responses. Second group connected 18:57:46.323; next disconnect 18:59:44.242, after tests. Last repeated SMS finished=false at 18:59:27.220 after six accepted frames and both clear writes; exact reason not identified (lines 44805–44826).
+
+An incidental live WhatsApp notification arrived 18:55:02.580, followed by six accepted message row writes and replay completion at 18:55:06.202; no visual result reported. Eleven diagnostic blocks begin during this replay and continue until 18:57:21.559, despite no logged disconnect in that interval. Source review finds Session.alert persists after normal message replay unless cleared by listener removal; testAllowed rejects any non-null alert. A lingering real message is a plausible cause, not confirmed because the guard has no per-condition trace. Future diagnostic improvement: log specific guard reason and give normal messages bounded eligibility without bypassing the safety checks. Do not infer repeat timing or visible duration from accepted writes.
+
+Decision: CALL-01 now has strong isolation evidence against missing identity or reconnect as the sole cause. Do not repeat the same native packet variants or change 0x4A fields by guessing. Next obtain a model-specific reference from official TVS Connect: idle, incoming SIM ringing, answer, end, using a short controlled parked HCI capture if available on the Samsung. Compare exact frame types, length/checksum, payload, order, activation and timing against our known builders. Earlier Realme capture failure documented in docs/CAPTURE.md; don't require root or promise capture availability. If reference capture fails, inspect existing model-specific source evidence and keep native protocol unresolved. No new app code/build from this review; keep #119 installed pending protocol evidence. Original supplied video still not independently readable. Raw packet payloads are deliberately omitted from shared TVSRide export; do not publish personal caller data or unfiltered HCI/bugreport logs.
+
 ## 6. Open issues and priorities
 
 | ID | Priority | Issue / next action | Closure evidence |
@@ -391,4 +410,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from #119 field report: all three native tests showed no response; SMS inconsistent. Obtain diagnostic log and verify test submission; compare stock caller activation/framing before next protocol change. CALL-01/02, BLE-01 and MSG-01 remain open.**
+**Resume from #119 log confirmation: 0/7 native visual successes, 54/54 synthetic writes accepted, SMS inconsistent. Next official Jupiter caller activation/framing reference; no speculative packet changes. CALL-01/02, BLE-01 and MSG-01 remain open.**
