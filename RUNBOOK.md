@@ -19,7 +19,7 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Previous verified product build | [Android #105](https://github.com/rmpsdroid/tvsride/actions/runs/46360488003), success, 2026-11-30 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
 | Latest CI / owner-reported field APK | [Android #116](https://github.com/rmpsdroid/tvsride/actions/runs/46451764905), success; installed r116.69b67db confirmed in log; caller/message display FAIL |
-| Next gate | Phase 1B: synthetic native caller vs text-row diagnostics, stale missed-call isolation and stock activation comparison; CALL-01 open |
+| Next gate | #119 Phase 1B: verify CI before installing; native activation still open |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -130,6 +130,8 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#113](https://github.com/rmpsdroid/tvsride/actions/runs/46451196698) | 2026-11-30 | `56f7c97` SIM ringing-only lifecycle, caller identity merge, TX sub-ID diagnostics | Failed | Pending |
 | [#115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551) | 2026-11-30 | `cebaeb0` migrate existing lifecycle tests and add four lifecycle regressions | Passed; artifact 15394681831 | Same app logic tested in #116 |
 | [#116](https://github.com/rmpsdroid/tvsride/actions/runs/46451764905) | 2026-11-30 | `2dda0a6` runbook only | Passed; artifact 15393803838 | Caller/message display FAIL; lifecycle partially verified in logs |
+| [#118](https://github.com/rmpsdroid/tvsride/actions/runs/46635213296) | 2026-12-01 | `f595896` six synthetic display tests; transient call summaries and message TX metadata | Failed | Pending / superseded candidate |
+| [#119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811) | 2026-12-01 | `8a40317` test driver and lifecycle regression corrections; diagnostic job ownership | In progress | Pending |
 
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
@@ -251,6 +253,22 @@ Build provenance: #115 (source cebaeb0) passed CI including JVM tests, permissio
 
 Conclusion: CALL-01 remains FAIL on hardware despite complete identity and accepted frames; Android lifecycle changes are partially validated, CALL-02 remains open for stale missed-call replay. BLE-01 and MSG-01 remain open. Next Phase 1B: stationary diagnostics with synthetic native caller and existing two-row text tests separately, no navigation during tests, connected/fresh state required, bounded duration and cleanup; trace sub-ID/acceptance and record actual handset icon/text. Fix missed-call classification and stale replay without touching unverified keepalive fields. Obtain a model-specific stock BLE capture if possible to compare activation, packet format and sequence; earlier capture difficulties are documented in docs/CAPTURE.md. No speculative calibration/control writes. No application change in this field-evidence update.
 
+### 2026-12-01 — Phase 1B: controlled Jupiter notification diagnostics
+
+Product commits [f595896](https://github.com/rmpsdroid/tvsride/commit/f5958964f90ae21e37e03437c9683e7d6b2a5805) and [8a40317](https://github.com/rmpsdroid/tvsride/commit/8a40317ca81dfe92d4c6e5781d52737006bcf1af). [Android #118](https://github.com/rmpsdroid/tvsride/actions/runs/46635213296): Failed; APK not verified. [Android #119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811): In progress; APK not verified. Use the latter candidate only if CI succeeds. Hardware pending. #118's initial test used a registry that may not be initialized in JVM tests; #119 constructs the Jupiter driver explicitly and adds missed-call regressions and diagnostic job ownership hardening.
+
+Implemented Settings → Advanced & diagnostics → Cluster Testing. Six synthetic display tests: native number (01/03), name only (02 filtered from existing builder), complete (01/03/02), CALL FROM / TEST NUMBER text rows, SMS FROM TEST / HELLO single row-pair, and the same SMS three transmissions spaced 1.5 s. Native tests use existing builder with a reserved fictional number; they do not dial anything. Native clear uses the existing 01/03 empty frames; text clear uses empty text rows. Neither clear nor physical rendering is proven. Each test is bounded (five seconds observation after final submission) and does not replay on reconnect. UI requires owner confirmation parked, actual Jupiter 110 connection and navigation off. Service checks fresh zero-speed telemetry, idle monitored SIM state, no HUD/alert/pending message, navigation mirroring disabled and same connected transport; stops on failed guards or cancellation and attempts clear on that same connected transport only. No keepalive, calibration, rider-control or vehicle packet layout changes.
+
+Missed/outgoing optional SIM notifications are now transient text summaries, never native incoming caller frames; recognize missed_call category, skip offline and during real alerts, expire after five seconds and do not queue/replay on reconnect. Native missed-call counter remains deferred. Message replay logs now record repeat index, row, header, size and Android acceptance without identity or payload. No upstream BLE port in this isolated diagnostic build.
+
+Parked test procedure:
+1. Install successful #119 app-debug artifact over #116; disable official TVS Connect, verify Phone/Contacts/Call logs and notification-listener permission. Refuel if needed. Ignition on, scooter secure, engine off if live speed still available. Do not test while riding.
+2. Stop active maps navigation, turn Navigation mirroring off in TVSRide, dismiss phone notifications and wait for a fresh connected speed of 0. Open Cluster Testing and confirm parked. If blocked, note the UI message; fresh speed frames, monitored idle SIM state and no pending alert are required.
+3. Run each of the six buttons in order. Wait until status says finished/stopped and the physical display is normal before proceeding. Record exact time, local accepted/total, green handset icon, actual row text, static/flash/scroll and seconds visible, and whether automatic clear worked. If still visible, stop and cycle ignition safely before another test; do not assume the next case is independent. The stop/clear button cancels a running test; it is not a generic reset after completion.
+4. Then test one real saved and unsaved incoming call and one SMS/WhatsApp message with navigation still off, separately from synthetic tests. Export redacted log and ideally a short video of each test (synthetic content only; hide any live phone numbers). Do not send raw private captures to public GitHub.
+
+Decision: If only native tests fail, investigate stock caller activation / frame layout; if name-only works, compare empty-field handling; if text rows work, investigate live arbitration and refresh; if all accepted but none render, compare stock BLE capture and display activation without guessed keepalive bytes. If guard blocks, fix diagnostics first rather than infer protocol failure. CALL-01/02, MSG-01, BLE-01 remain open.
+
 ## 6. Open issues and priorities
 
 | ID | Priority | Issue / next action | Closure evidence |
@@ -367,4 +385,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from #116 field failure (Phase 1A lifecycle partially validated). Phase 1B is next: controlled display diagnostics and stale missed-call separation; CALL-01/02, BLE-01 and MSG-01 remain open.**
+**Resume from Phase 1B #119 candidate after #116 field failure. Verify CI, run six parked tests and record actual display; CALL-01/02, BLE-01 and MSG-01 remain open.**
