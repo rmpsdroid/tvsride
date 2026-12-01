@@ -1,0 +1,21 @@
+package dev.tvsopen.transport
+
+import dev.tvsopen.protocol.DriverRegistry
+import dev.tvsopen.protocol.VehicleModel
+import org.junit.Assert.*
+import org.junit.Test
+
+class ClusterDisplayTestTest {
+    private val driver = DriverRegistry.forModel(VehicleModel.JUPITER_110)
+    private fun ids(test: ClusterDisplayTest) = ClusterDisplayTest.frames(test, driver).map { it[2].toInt() and 255 }
+    @Test fun nativeNumberUsesNumberAndCountry() = assertEquals(listOf(1, 3), ids(ClusterDisplayTest.NUMBER))
+    @Test fun nativeNameOmitsEmptyFields() = assertEquals(listOf(2), ids(ClusterDisplayTest.NAME))
+    @Test fun nativeCompleteUsesAllFields() = assertEquals(listOf(1, 3, 2), ids(ClusterDisplayTest.COMPLETE))
+    @Test fun textTestsUseOnlyExistingRows() {
+        for (kind in listOf(ClusterDisplayTest.TEXT, ClusterDisplayTest.MESSAGE, ClusterDisplayTest.MESSAGE_REPEAT)) {
+            assertEquals(listOf(0x4C, 0x63), ClusterDisplayTest.frames(kind, driver).map { it[1].toInt() and 255 })
+            assertEquals(listOf(0x4C, 0x63), ClusterDisplayTest.clearFrames(kind, driver).map { it[1].toInt() and 255 })
+        }
+    }
+    @Test fun repeatTestIsBounded() = assertEquals(3, ClusterDisplayTest.MESSAGE_REPEAT.repeats)
+}

@@ -79,6 +79,7 @@ class MapsNotificationListener : NotificationListenerService() {
         // system-package exclusion: Samsung's in-call UI is a system package.
         val prefs = RidePrefs.load(this)
         val structuralCall = category == Notification.CATEGORY_CALL ||
+            category == "missed_call" ||
             extras.containsKey("android.telecom.extra.INCOMING_CALL_EXTRAS") ||
             extras.containsKey("android.telecom.extra.INCOMING_CALL_ADDRESS")
         val phoneSourceCall = CallDetection.isPhoneSource(pkg) &&
@@ -87,7 +88,7 @@ class MapsNotificationListener : NotificationListenerService() {
         val anyAppCall = prefs.mirrorAnyAppNotifications && CallDetection.looksLikeCall(title, text)
         if (structuralCall || phoneSourceCall || selectedCall || anyAppCall) {
             Log.i(TAG, "call notification observed from $pkg (category=$category, ongoing=$ongoing)")
-            if (prefs.mirrorPhoneCalls) postCall(n.key, pkg, extras, title, text)
+            if (prefs.mirrorPhoneCalls) postCall(n.key, pkg, extras, title, text, category)
             return
         }
 
@@ -159,7 +160,7 @@ class MapsNotificationListener : NotificationListenerService() {
         _navigating.value = true
     }
 
-    private fun postCall(key: String, pkg: String, extras: Bundle, title: String, text: String) {
+    private fun postCall(key: String, pkg: String, extras: Bundle, title: String, text: String, category: String?) {
         cancelPendingMessageClear()
 
         val incomingExtras = extras.getBundle("android.telecom.extra.INCOMING_CALL_EXTRAS")
@@ -198,10 +199,29 @@ class MapsNotificationListener : NotificationListenerService() {
             title = "$title $text",
             rawCallType = callType,
             enabled = true,
+            category = category,
         )
         val simSource = CallDetection.isPhoneSource(pkg)
         val detailsEnabled = RidePrefs.load(this).mirrorCallDetails
-        if (simSource && explicitType.isNotBlank() && !detailsEnabled) return
+        if (simSource && explicitType.isNotBlank()) {
+            if (!detailsEnabled || Session.connection.value.state != dev.tvsopen.transport.ConnectionState.CONNECTED) return
+            val summary = ClusterAlert(
+                kind = ClusterAlert.Kind.MESSAGE,
+                title = if (explicitType == "Missed") "MISSED CALL" else "OUTGOING CALL",
+                key = key,
+                messageSender = if (explicitType == "Missed") "MISSED CALL" else "OUTGOING CALL",
+                messageBody = resolvedName ?: nationalNumber,
+                messagePostedAtMs = System.currentTimeMillis(),
+                callSummary = true,
+            )
+            // Do not override a real call or queue this optional summary offline.
+            Session.onAlert(summary)
+            handler.postDelayed({
+                if (Session.alert.value == summary) Session.clearAlert(key)
+            }, 5_000L)
+            Log.i(TAG, "optional SIM call summary prepared (text only, no reconnect replay)")
+            return
+        }
         val typeLabel = explicitType.takeIf { detailsEnabled }.orEmpty()
         val displayName = when {
             resolvedName == null -> "Incoming call"

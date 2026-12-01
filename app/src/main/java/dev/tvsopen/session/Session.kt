@@ -33,6 +33,7 @@ data class Telemetry(
     val engineTempC: Int? = null,         // SM4 idx 8
     val batteryVoltage: Int? = null,      // SM4 idx 11
     val lastFrameAt: Long = 0L,
+    val lastSpeedAt: Long = 0L,
     val odometerAtConnectKm: Double? = null,
 ) {
     fun connectedDistanceKm(): Double? {
@@ -75,6 +76,7 @@ data class ClusterAlert(
     val messageBody: String? = null,
     val messagePostedAtMs: Long = 0L,
     val simIncoming: Boolean = false,
+    val callSummary: Boolean = false,
 ) {
     enum class Kind { CALL, MESSAGE }
 }
@@ -101,6 +103,10 @@ object Session {
 
     private val _alert = MutableStateFlow<ClusterAlert?>(null)
     val alert: StateFlow<ClusterAlert?> = _alert.asStateFlow()
+
+    private val _clusterTestStatus = MutableStateFlow("Ready for a parked cluster test")
+    val clusterTestStatus: StateFlow<String> = _clusterTestStatus.asStateFlow()
+    fun setClusterTestStatus(status: String) { _clusterTestStatus.value = status }
 
     private val _simCallActive = MutableStateFlow(false)
     private val _pendingMessage = MutableStateFlow<ClusterAlert?>(null)
@@ -194,6 +200,7 @@ object Session {
             lastDisconnectAt = now
             android.util.Log.i("Session", "link lost; ride finalization pending")
         }
+        if (!isConnected || !wasConnected) _telemetry.update { it.copy(lastSpeedAt = 0L) }
         _connection.value = ConnectionState1(state, model, address)
     }
 
@@ -233,6 +240,7 @@ object Session {
                 }
                 val updated = cur.copy(
                     speedKmh = speed,
+                    lastSpeedAt = if (frame.field(Field.SPEED) != null) now else cur.lastSpeedAt,
                     odometerKm = odo,
                     odometerAtConnectKm = baselineOdo,
                     fuelBars = frame.field(Field.FUEL_LEVEL)?.toInt()
@@ -308,6 +316,7 @@ object Session {
             ClusterAlert.Kind.MESSAGE -> {
                 // Never let a message notification replace an active call.
                 // Keep the newest message and surface it after the call ends.
+                if (alert.callSummary && (_simCallActive.value || _alert.value?.kind == ClusterAlert.Kind.CALL)) return
                 if (_alert.value?.kind == ClusterAlert.Kind.CALL) {
                     _pendingMessage.value = alert
                     return
@@ -317,7 +326,7 @@ object Session {
                 // Other notification sources must not replace a ringing SIM call.
                 if (_simCallActive.value && _alert.value?.simIncoming == true && !alert.simIncoming) return
                 // A call takes priority over a message already on screen.
-                _alert.value?.takeIf { it.kind == ClusterAlert.Kind.MESSAGE }?.let {
+                _alert.value?.takeIf { it.kind == ClusterAlert.Kind.MESSAGE && !it.callSummary }?.let {
                     _pendingMessage.value = it
                 }
             }

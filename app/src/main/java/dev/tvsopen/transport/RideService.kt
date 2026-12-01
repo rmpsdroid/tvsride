@@ -41,6 +41,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -71,6 +73,8 @@ class RideService : android.app.Service() {
     private var pendingMessageAtMs: Long = 0L
     private var lastSentMessageSignature: String? = null
     private var disconnectFinalizeJob: Job? = null
+    @Volatile private var diagnosticJob: Job? = null
+    @Volatile private var simState: Int? = null
 
     private fun holdWakeLock() {
         if (linkWakeLock?.isHeld == true) return
@@ -121,6 +125,8 @@ class RideService : android.app.Service() {
         Log.enableFileSink(java.io.File(filesDir, "logs"))
         Session.attachRideLog(applicationContext)
         telephonyCallMonitor = TelephonyCallMonitor(applicationContext) { callState ->
+            simState = callState
+            if (callState != TelephonyManager.CALL_STATE_IDLE) diagnosticJob?.cancel()
             when (callState) {
                 TelephonyManager.CALL_STATE_RINGING -> {
                     val mirrorCalls = RidePrefs.load(applicationContext).mirrorPhoneCalls
@@ -179,7 +185,9 @@ class RideService : android.app.Service() {
             }
             ACTION_FIND_MY -> bridge?.setFindMyScooter(true)
             ACTION_STOP_FIND_MY -> bridge?.setFindMyScooter(false)
-            ACTION_START_NAV -> bridge?.startNavigation()
+            ACTION_START_NAV -> { diagnosticJob?.cancel(); bridge?.startNavigation() }
+            ACTION_CLUSTER_TEST -> startClusterTest(intent.getStringExtra(EXTRA_TEST))
+            ACTION_CLEAR_CLUSTER_TEST -> diagnosticJob?.cancel()
             ACTION_STOP_NAV -> bridge?.stopNavigation()
             ACTION_UPDATE_RIDER_NAME -> sendRiderNameIfConnected()
             ACTION_SET_BRIGHTNESS -> {
@@ -235,6 +243,7 @@ class RideService : android.app.Service() {
             return true
         }
 
+        diagnosticJob?.cancel()
         linkJob?.cancel()
         linkJob = null
         if (!fromReconnect) {
@@ -371,6 +380,7 @@ class RideService : android.app.Service() {
                             }
                         }
                         ConnectionState.DISCONNECTED -> {
+                            diagnosticJob?.cancel()
                             releaseWakeLock()
                             notify("Disconnected")
                             disconnectFinalizeJob?.cancel()
@@ -415,10 +425,10 @@ class RideService : android.app.Service() {
                             if (frames.isEmpty()) break
                             var complete = true
                             repeat(MESSAGE_ALERT_REPEAT_COUNT) { index ->
-                                for (frame in frames) {
-                                    if (transport.state.value != ConnectionState.CONNECTED ||
-                                        !transport.write(frame)
-                                    ) {
+                                for ((row, frame) in frames.withIndex()) {
+                                    val accepted = transport.state.value == ConnectionState.CONNECTED && transport.write(frame)
+                                    Log.i(TAG, "message TX repeat=${index + 1} row=${row + 1} header=${frameHeader(frame)} bytes=${frame.size} accepted=$accepted")
+                                    if (!accepted) {
                                         complete = false
                                         break
                                     }
@@ -448,11 +458,14 @@ class RideService : android.app.Service() {
                     alert to state
                 }.collect { (alert, state) ->
                     if (state != ConnectionState.CONNECTED) {
-                        if (alert?.kind == ClusterAlert.Kind.MESSAGE) rememberPendingMessage(alert)
+                        if (alert?.callSummary == true) Session.clearAlert(alert.key)
+                        else if (alert?.kind == ClusterAlert.Kind.MESSAGE) rememberPendingMessage(alert)
                         messageReplayJob?.cancel()
                         messageReplayJob = null
                         return@collect
                     }
+
+                    if (alert != null) diagnosticJob?.cancelAndJoin()
 
                     if (lastConnectedAlert?.kind == ClusterAlert.Kind.CALL &&
                         alert?.kind != ClusterAlert.Kind.CALL
@@ -470,8 +483,22 @@ class RideService : android.app.Service() {
                             sendAlert(driver, transport, alert)
                         }
                         ClusterAlert.Kind.MESSAGE -> {
-                            rememberPendingMessage(alert)
-                            startMessageReplay()
+                            if (alert.callSummary) {
+                                // Optional summaries are text, never native incoming caller frames.
+                                // Send once on this link only; never add to reconnect queue.
+                                if (System.currentTimeMillis() - alert.messagePostedAtMs in 0..5_000L) {
+                                    messageReplayJob?.cancelAndJoin()
+                                    messageReplayJob = null
+                                    for (frame in buildMessageFrames(driver, alert)) {
+                                        if (Session.alert.value != alert || transport.state.value != ConnectionState.CONNECTED) break
+                                        val accepted = transport.write(frame)
+                                        Log.i(TAG, "call summary TX header=${frameHeader(frame)} accepted=$accepted")
+                                    }
+                                }
+                            } else {
+                                rememberPendingMessage(alert)
+                                startMessageReplay()
+                            }
                         }
                         null -> {
                             if (pendingMessageIfFresh() != null &&
@@ -592,6 +619,7 @@ class RideService : android.app.Service() {
     }
 
     private fun rememberPendingMessage(alert: ClusterAlert) {
+        if (alert.callSummary) return
         val signature = messageSignature(alert)
         if (signature == lastSentMessageSignature) return
         pendingMessageAlert = alert
@@ -633,6 +661,90 @@ class RideService : android.app.Service() {
         val text = alert.title.take(17)
         val frame = driver.buildSms(text) ?: PacketBuilder.textRow(OutboundId.SMS, text)
         return listOf(frame)
+    }
+
+    private fun frameHeader(frame: ByteArray): String =
+        frame.take(2).joinToString("") { "%02X".format(it.toInt() and 0xFF) }
+
+    private fun testAllowed(transport: ScooterBleService): Boolean {
+        val telemetry = Session.telemetry.value
+        val age = System.currentTimeMillis() - telemetry.lastSpeedAt
+        return ble === transport && !tearingDown &&
+            lastModel == VehicleModel.JUPITER_110 &&
+            transport.state.value == ConnectionState.CONNECTED &&
+            Session.connection.value.state == ConnectionState.CONNECTED &&
+            telemetry.speedKmh == 0 && age in 0..5_000L &&
+            !RidePrefs.load(applicationContext).navigationMirroring &&
+            !Session.hud.value.active &&
+            simState == TelephonyManager.CALL_STATE_IDLE &&
+            Session.alert.value == null
+    }
+
+    @Synchronized
+    private fun startClusterTest(raw: String?) {
+        val test = ClusterDisplayTest.values().firstOrNull { it.name == raw } ?: return
+        if (diagnosticJob?.isActive == true) {
+            Log.i(TAG, "cluster test ignored: another test running")
+            return
+        }
+        val transport = ble
+        val activeDriver = driver
+        if (transport == null || activeDriver == null || !testAllowed(transport) ||
+            pendingMessageIfFresh() != null
+        ) {
+            Session.setClusterTestStatus("Blocked: connect Jupiter 110, park, turn navigation off and dismiss alerts.")
+            Log.i(TAG, "cluster test blocked by connection, speed, navigation or alert guard")
+            return
+        }
+        val frames = ClusterDisplayTest.frames(test, activeDriver)
+        if (frames.isEmpty()) {
+            Session.setClusterTestStatus("Blocked: no supported frames")
+            return
+        }
+        Session.setClusterTestStatus("Running: ${test.label}")
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            var accepted = 0
+            var completed = false
+            try {
+                repeat(test.repeats) { round ->
+                    for ((index, frame) in frames.withIndex()) {
+                        if (!testAllowed(transport)) return@launch
+                        val ok = transport.write(frame)
+                        if (ok) accepted++
+                        val sub = if (frameHeader(frame) == "5B43") frame[2].toInt() and 0xFF else -1
+                        Log.i(TAG, "cluster test ${test.name} repeat=${round + 1} frame=${index + 1} header=${frameHeader(frame)} sub=$sub bytes=${frame.size} accepted=$ok")
+                        if (!ok) return@launch
+                    }
+                    if (round < test.repeats - 1) delay(1_500L)
+                }
+                // Keep the usual connection keepalive running. Stop testing if
+                // the scooter moves, data becomes stale, a call or nav starts.
+                repeat(20) {
+                    delay(250L)
+                    if (!testAllowed(transport)) return@launch
+                }
+                completed = true
+            } finally {
+                // Only clear on the same connected link; never replay test data.
+                // Cancellation is bounded by transport.write's own pacing.
+                withContext(NonCancellable) {
+                    if (ble === transport && transport.state.value == ConnectionState.CONNECTED) {
+                        val clears = ClusterDisplayTest.clearFrames(test, activeDriver)
+                        for (frame in clears) {
+                            if (ble !== transport || transport.state.value != ConnectionState.CONNECTED) break
+                            val ok = transport.write(frame)
+                            Log.i(TAG, "cluster test clear header=${frameHeader(frame)} accepted=$ok")
+                        }
+                    }
+                    Session.setClusterTestStatus(
+                        "${test.label}: ${if (completed) "finished" else "stopped"}; $accepted/${frames.size * test.repeats} accepted. Check cluster visually."
+                    )
+                    Log.i(TAG, "cluster test ${test.name} finished=$completed accepted=$accepted")
+                }
+            }
+        }
+        diagnosticJob = job
+        job.start()
     }
 
     private fun isGenericCallerLabel(value: String): Boolean =
@@ -864,6 +976,7 @@ class RideService : android.app.Service() {
     @Synchronized
     private fun teardown() {
         tearingDown = true
+        diagnosticJob?.cancel()
         reconnectJob?.cancel()
         reconnectJob = null
         releaseReconnectWakeLock()
@@ -945,6 +1058,9 @@ class RideService : android.app.Service() {
         private const val CALL_NOTIFICATION_GRACE_MS = 1_200L
         const val CHANNEL = "ride"
         const val NOTIF_ID = 1
+        const val ACTION_CLUSTER_TEST = "dev.tvsopen.CLUSTER_TEST"
+        const val ACTION_CLEAR_CLUSTER_TEST = "dev.tvsopen.CLEAR_CLUSTER_TEST"
+        const val EXTRA_TEST = "cluster_test"
         const val ACTION_CONNECT = "dev.tvsopen.CONNECT"
         const val ACTION_FIND_MY = "dev.tvsopen.FIND_MY"
         const val ACTION_STOP_FIND_MY = "dev.tvsopen.STOP_FIND_MY"

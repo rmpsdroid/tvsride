@@ -48,6 +48,11 @@ import androidx.compose.material3.OutlinedTextField
 import dev.tvsopen.ui.theme.AppSwitch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import dev.tvsopen.session.Session
+import dev.tvsopen.transport.RideService
+import dev.tvsopen.transport.ClusterDisplayTest
+import dev.tvsopen.protocol.VehicleModel
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -475,6 +480,7 @@ fun MoreScreen(
 
                     SettingsCategory.ADVANCED -> {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ClusterTestCard(connection, navMirroring)
                             Card(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Live connection logs", style = MaterialTheme.typography.titleMedium)
@@ -1168,6 +1174,47 @@ private fun AppearanceCard() {
                     modifier = Modifier.weight(1f),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ClusterTestCard(connection: dev.tvsopen.session.ConnectionState1, navMirroring: Boolean) {
+    val context = LocalContext.current
+    val status by Session.clusterTestStatus.collectAsState()
+    val telemetry by Session.telemetry.collectAsState()
+    var confirmed by remember { mutableStateOf(false) }
+    val connected = connection.model == VehicleModel.JUPITER_110 &&
+        connection.state == ConnectionState.CONNECTED
+    fun request(action: String, test: ClusterDisplayTest? = null) {
+        val intent = Intent(context, RideService::class.java).setAction(action)
+        if (test != null) intent.putExtra(RideService.EXTRA_TEST, test.name)
+        context.startService(intent)
+    }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Cluster Testing", style = MaterialTheme.typography.titleMedium)
+            Text("Experimental Jupiter 110 display tests. Park securely, stop navigation, turn navigation mirroring off and dismiss phone alerts. Do not ride during tests.",
+                style = MaterialTheme.typography.bodySmall)
+            Text(status, style = MaterialTheme.typography.bodyMedium)
+            if (!confirmed) {
+                OutlinedButton(onClick = { confirmed = true }, enabled = connected && !navMirroring) {
+                    Text("I confirm the scooter is parked")
+                }
+            }
+            ClusterDisplayTest.values().forEach { test ->
+                OutlinedButton(
+                    onClick = { request(RideService.ACTION_CLUSTER_TEST, test) },
+                    enabled = confirmed && connected && !navMirroring && telemetry.speedKmh == 0 &&
+                        !status.startsWith("Running:"),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(test.label) }
+            }
+            OutlinedButton(onClick = { request(RideService.ACTION_CLEAR_CLUSTER_TEST) },
+                enabled = connected && status.startsWith("Running:"),
+                modifier = Modifier.fillMaxWidth()) { Text("Stop / clear test notification") }
+            Text("Accepted writes are not display confirmation. Observe handset icon, text, duration and clearing; export redacted logs.",
+                style = MaterialTheme.typography.bodySmall)
         }
     }
 }
