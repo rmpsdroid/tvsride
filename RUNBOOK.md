@@ -1,7 +1,7 @@
 # TVSRide — Living engineering and field-test runbook
 
 Last substantive update: 2026-12-01 (IST).
-Maintainer baseline: Android CI build **#119**, source commit `8a40317`; last field APK #116.
+Maintainer baseline: Android CI build **#119**, source commit `8a40317`; latest owner field test #119.
 Product initiative: **TVSRide 2.0**; Android package `dev.tvsopen`; app version base `0.2.9` (the 2.0 name describes the UX initiative, not the APK version number).
 
 This is the handover and operational source of truth for the fork. Read it before starting any new TVSRide work, even in a new chat or development session. Update it whenever a new product build is available or hardware evidence changes. Detailed protocol, design and development references remain authoritative for their respective areas.
@@ -18,8 +18,8 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Latest verified product build | [Android #119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811), success, 2026-12-01 |
 | Previous verified product build | [Android #115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551), success, 2026-11-30 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
-| Latest CI / owner-reported field APK | [Android #116](https://github.com/rmpsdroid/tvsride/actions/runs/46451764905), success; installed r116.69b67db confirmed in log; caller/message display FAIL |
-| Next gate | Install #119 and run six parked cluster tests; native activation still open |
+| Latest CI / owner-reported field APK | [Android #119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811); owner reports all native display tests no response and SMS inconsistent |
+| Next gate | Review #119 redacted TX/guard/clear logs and video when accessible; compare official Jupiter caller activation/framing if accepted but invisible |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -131,7 +131,7 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551) | 2026-11-30 | `cebaeb0` migrate existing lifecycle tests and add four lifecycle regressions | Passed; artifact 15394681831 | Same app logic tested in #116 |
 | [#116](https://github.com/rmpsdroid/tvsride/actions/runs/46451764905) | 2026-11-30 | `2dda0a6` runbook only | Passed; artifact 15393803838 | Caller/message display FAIL; lifecycle partially verified in logs |
 | [#118](https://github.com/rmpsdroid/tvsride/actions/runs/46635213296) | 2026-12-01 | `f595896` six synthetic display tests; transient call summaries and message TX metadata | Failed | Pending / superseded candidate |
-| [#119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811) | 2026-12-01 | `8a40317` test driver and lifecycle regression corrections; diagnostic job ownership | Passed; artifact 15481701198 | Pending |
+| [#119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811) | 2026-12-01 | `8a40317` test driver and lifecycle regression corrections; diagnostic job ownership | Passed; artifact 15481701198 | Native display no response (3/3); SMS inconsistent; video/log review pending |
 
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
@@ -269,6 +269,12 @@ Parked test procedure:
 
 Decision: If only native tests fail, investigate stock caller activation / frame layout; if name-only works, compare empty-field handling; if text rows work, investigate live arbitration and refresh; if all accepted but none render, compare stock BLE capture and display activation without guessed keepalive bytes. If guard blocks, fix diagnostics first rather than infer protocol failure. CALL-01/02, MSG-01, BLE-01 remain open.
 
+### 2026-12-01 — #119 Phase 1B owner field report
+
+Owner ran six synthetic diagnostics. Native number-only: no response; native name-only: no response; native complete name/number: no response. Caller text (CALL FROM): owner refers to supplied video, visual result not independently established in this review. Single SMS row pair and three-repeat SMS: owner reports inconsistent display. Actual SIM call and actual SMS/WhatsApp were not tested in this session. Video 20261201_185815.mp4 supplied; local video reader unavailable during review, so no verified frame timestamps, text, duration or clear behavior. No corresponding redacted #119 diagnostic export supplied yet. Do not mark the synthetic writes accepted or tests unblocked until their status/log confirms that.
+
+Interpretation: all three reported native display variants failed; complete synthetic identity and omitting empty fields did not produce a visible response. If logs confirm successful submissions, focus shifts toward Jupiter-specific native activation/framing/sequence rather than Android caller metadata. Inconsistent text-row display remains separate; repeat count alone is not a demonstrated fix. Obtain the #119 redacted diagnostic export first and correlate test start/blocked/accepted/clear events. If accepted yet invisible, compare stock app BLE writes during a controlled stationary incoming SIM call, ideally from the current phone or another supported Android device. Prior October HCI snoop attempts on RMX3312 produced header-only captures (docs/CAPTURE.md); do not assume capture will work or require root. Keep raw Bluetooth/bugreport data local; extract only relevant sanitized cluster frames. No speculative keepalive or calibration writes. No new product build from this field report. CALL-01/02, MSG-01 and BLE-01 remain open.
+
 ## 6. Open issues and priorities
 
 | ID | Priority | Issue / next action | Closure evidence |
@@ -385,4 +391,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from Phase 1B #119 candidate after #116 field failure. CI passed; run six parked tests and record actual display; CALL-01/02, BLE-01 and MSG-01 remain open.**
+**Resume from #119 field report: all three native tests showed no response; SMS inconsistent. Obtain diagnostic log and verify test submission; compare stock caller activation/framing before next protocol change. CALL-01/02, BLE-01 and MSG-01 remain open.**
