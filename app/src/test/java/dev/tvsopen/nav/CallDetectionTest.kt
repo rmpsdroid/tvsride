@@ -127,4 +127,10 @@ class CallDetectionTest {
         assertEquals("+91 82200 61501", caller.number)
         assertEquals("Alice Smith", caller.name)
     }
+
+    @Test
+    fun missedCallCategoryRecognizedWithoutEnglishTitle() {
+        org.junit.Assert.assertEquals("Missed", CallDetection.callTypeLabel("Test", null, true, "missed_call"))
+        org.junit.Assert.assertEquals("", CallDetection.callTypeLabel("Test", null, false, "missed_call"))
+    }
 }

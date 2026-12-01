@@ -150,4 +150,25 @@ class SessionCallLifecycleTest {
         assertEquals("Test", Session.alert.value?.callerName)
         Session.setSimCallRinging(false)
     }
+
+    @Test
+    fun callSummaryDoesNotOverrideOrQueueDuringRinging() {
+        resetSession()
+        Session.setSimCallRinging(true)
+        Session.onSimIncomingAlert(ClusterAlert(ClusterAlert.Kind.CALL, "Test"))
+        Session.onAlert(ClusterAlert(ClusterAlert.Kind.MESSAGE, "MISSED CALL", callSummary = true))
+        assertEquals(ClusterAlert.Kind.CALL, Session.alert.value?.kind)
+        Session.setSimCallRinging(false)
+        assertNull(Session.alert.value)
+    }
+
+    @Test
+    fun callSummaryIsNotRestoredAfterRealIncomingCall() {
+        resetSession()
+        Session.onAlert(ClusterAlert(ClusterAlert.Kind.MESSAGE, "MISSED CALL", callSummary = true))
+        Session.setSimCallRinging(true)
+        Session.onSimIncomingAlert(ClusterAlert(ClusterAlert.Kind.CALL, "Test"))
+        Session.setSimCallRinging(false)
+        assertNull(Session.alert.value)
+    }
 }

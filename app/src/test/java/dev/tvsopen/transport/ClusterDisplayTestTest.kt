@@ -1,12 +1,12 @@
 package dev.tvsopen.transport
 
-import dev.tvsopen.protocol.DriverRegistry
+import dev.tvsopen.protocol.JupiterDriver
 import dev.tvsopen.protocol.VehicleModel
 import org.junit.Assert.*
 import org.junit.Test
 
 class ClusterDisplayTestTest {
-    private val driver = DriverRegistry.forModel(VehicleModel.JUPITER_110)
+    private val driver = JupiterDriver(VehicleModel.JUPITER_110)
     private fun ids(test: ClusterDisplayTest) = ClusterDisplayTest.frames(test, driver).map { it[2].toInt() and 255 }
     @Test fun nativeNumberUsesNumberAndCountry() = assertEquals(listOf(1, 3), ids(ClusterDisplayTest.NUMBER))
     @Test fun nativeNameOmitsEmptyFields() = assertEquals(listOf(2), ids(ClusterDisplayTest.NAME))

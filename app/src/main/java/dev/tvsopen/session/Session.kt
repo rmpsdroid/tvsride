@@ -316,7 +316,7 @@ object Session {
             ClusterAlert.Kind.MESSAGE -> {
                 // Never let a message notification replace an active call.
                 // Keep the newest message and surface it after the call ends.
-                if (alert.callSummary && (_simCallActive.value || _alert.value?.kind == ClusterAlert.Kind.CALL)) return
+                if (alert.callSummary && (_simCallActive.value || (_alert.value != null && _alert.value?.callSummary != true))) return
                 if (_alert.value?.kind == ClusterAlert.Kind.CALL) {
                     _pendingMessage.value = alert
                     return

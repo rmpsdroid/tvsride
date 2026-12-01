@@ -69,7 +69,7 @@ class RideService : android.app.Service() {
     private var hadLiveLink = false
     private var telephonyCallMonitor: TelephonyCallMonitor? = null
     private var callFallbackJob: Job? = null
-    private var pendingMessageAlert: ClusterAlert? = null
+    @Volatile private var pendingMessageAlert: ClusterAlert? = null
     private var pendingMessageAtMs: Long = 0L
     private var lastSentMessageSignature: String? = null
     private var disconnectFinalizeJob: Job? = null
@@ -683,7 +683,7 @@ class RideService : android.app.Service() {
     @Synchronized
     private fun startClusterTest(raw: String?) {
         val test = ClusterDisplayTest.values().firstOrNull { it.name == raw } ?: return
-        if (diagnosticJob?.isActive == true) {
+        if (diagnosticJob?.isCompleted == false) {
             Log.i(TAG, "cluster test ignored: another test running")
             return
         }
@@ -744,6 +744,11 @@ class RideService : android.app.Service() {
             }
         }
         diagnosticJob = job
+        job.invokeOnCompletion {
+            if (diagnosticJob === job && Session.clusterTestStatus.value.startsWith("Running:")) {
+                Session.setClusterTestStatus("Test stopped; no display confirmation")
+            }
+        }
         job.start()
     }
 
