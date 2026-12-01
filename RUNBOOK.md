@@ -1,7 +1,7 @@
 # TVSRide — Living engineering and field-test runbook
 
-Last substantive update: 2026-11-30 (IST).
-Maintainer baseline: Android CI build **#105**, source commit `e69fd9a`.
+Last substantive update: 2026-12-01 (IST).
+Maintainer baseline: Android CI build **#115**, source commit `cebaeb0`; field APK **#116** (same application logic).
 Product initiative: **TVSRide 2.0**; Android package `dev.tvsopen`; app version base `0.2.9` (the 2.0 name describes the UX initiative, not the APK version number).
 
 This is the handover and operational source of truth for the fork. Read it before starting any new TVSRide work, even in a new chat or development session. Update it whenever a new product build is available or hardware evidence changes. Detailed protocol, design and development references remain authoritative for their respective areas.
@@ -15,11 +15,11 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Reliability branch | `feat/call-reconnect-ride-fixes` — [PR #1](https://github.com/rmpsdroid/tvsride/pull/1), open draft |
 | Upstream feature port | [PR #2](https://github.com/rmpsdroid/tvsride/pull/2), merged into reliability branch |
 | Active UX and field-fix branch | `design/tvsride-2.0-ux-foundation` — [PR #3](https://github.com/rmpsdroid/tvsride/pull/3), open, stacked on PR #1 |
-| Latest verified product build | [Android #105](https://github.com/rmpsdroid/tvsride/actions/runs/46360488003), success, 2026-11-30 |
-| Previous verified product build | [Android #104](https://github.com/rmpsdroid/tvsride/actions/runs/46152810228), success, 2026-11-28 |
+| Latest verified product build | [Android #115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551), success, 2026-11-30 |
+| Previous verified product build | [Android #105](https://github.com/rmpsdroid/tvsride/actions/runs/46360488003), success, 2026-11-30 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
-| Latest CI / owner-reported field APK | [Android #107](https://github.com/rmpsdroid/tvsride/actions/runs/46364092047), success; documentation-only rebuild of #105; log explicitly identifies r105 | 
-| Next gate | #115 Phase 1A: verify CI before installing; native activation still open |
+| Latest CI / owner-reported field APK | [Android #116](https://github.com/rmpsdroid/tvsride/actions/runs/46451764905), success; installed r116.69b67db confirmed in log; caller/message display FAIL |
+| Next gate | Phase 1B: synthetic native caller vs text-row diagnostics, stale missed-call isolation and stock activation comparison; CALL-01 open |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -128,11 +128,12 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#107](https://github.com/rmpsdroid/tvsride/actions/runs/46364092047) | 2026-11-30 | `b74ef27` AGENTS runbook rule only | Passed tests, APK, permissions; artifact 15351602085 | Owner reports caller display FAIL; log contains r105 marker; duplicate-connect guard observed |
 
 | [#113](https://github.com/rmpsdroid/tvsride/actions/runs/46451196698) | 2026-11-30 | `56f7c97` SIM ringing-only lifecycle, caller identity merge, TX sub-ID diagnostics | Failed | Pending |
-| [#115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551) | 2026-11-30 | `cebaeb0` migrate existing lifecycle tests and add four lifecycle regressions | In progress | Pending |
+| [#115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551) | 2026-11-30 | `cebaeb0` migrate existing lifecycle tests and add four lifecycle regressions | Passed; artifact 15394681831 | Same app logic tested in #116 |
+| [#116](https://github.com/rmpsdroid/tvsride/actions/runs/46451764905) | 2026-11-30 | `2dda0a6` runbook only | Passed; artifact 15393803838 | Caller/message display FAIL; lifecycle partially verified in logs |
 
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
-**Current artifact:** open #105 → Artifacts → `app-debug`; ZIP artifact digest (not APK digest) `sha256:2b31805ce8baea385a63b3fa44139740c2d7d4e2d1406bd590f8a52d216a1aed`. Artifact expiry reported by GitHub: 2027-02-28. Never download an unrelated upstream APK.
+**Current artifact:** #116 → Artifacts → `app-debug`; ZIP digest `sha256:c6583c3428960f41e6fa4a221340335cfac10e0cd1f0eed92438762cde427bd2`; expires 2027-02-28T15:33:53Z.
 
 ## 5. Field evidence — Jupiter 110
 
@@ -228,13 +229,27 @@ Next product scope: incoming SIM number/name during RINGING, clear on answer/rej
 
 ### Phase 1A — incoming SIM lifecycle and identity (Android #113)
 
-- Product commit [56f7c97](https://github.com/rmpsdroid/tvsride/commit/56f7c97704e5b549de785ba3895064c9a87c4b11); [Android #113](https://github.com/rmpsdroid/tvsride/actions/runs/46451196698), CI Failed; artifact not yet verified. Hardware pending. #113 failed during unit-test Kotlin compilation because existing tests still called `setSimCallActive`; application compilation had succeeded. Test migration and four additional lifecycle regression cases committed as [cebaeb0](https://github.com/rmpsdroid/tvsride/commit/cebaeb06236550793a79b39ea06bdcd3ced91176), [Android #115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551), CI In progress; APK not verified.
+- Product commit [56f7c97](https://github.com/rmpsdroid/tvsride/commit/56f7c97704e5b549de785ba3895064c9a87c4b11); [Android #113](https://github.com/rmpsdroid/tvsride/actions/runs/46451196698), CI Failed; artifact not yet verified. Hardware pending. #113 failed during unit-test Kotlin compilation because existing tests still called `setSimCallActive`; application compilation had succeeded. Test migration and four additional lifecycle regression cases committed as [cebaeb0](https://github.com/rmpsdroid/tvsride/commit/cebaeb06236550793a79b39ea06bdcd3ced91176), [Android #115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551), CI Passed; artifact 15394681831. Field evidence in #116 entry below.
 - Incoming phone-source alerts now require an observed mirrored RINGING state. OFFHOOK/IDLE cancel delayed fallback and remove incoming banner; subsequent generic phone notifications outside ringing are suppressed. Non-SIM and explicitly opted-in missed/outgoing notifications retain separate paths.
 - Within a ringing interval, compatible updates retain caller number/country/name and use a stable key; conflicting known identities replace rather than inherit. Caller Person telephone URI considered alongside existing extras. Six pure JVM merge tests added. Lifecycle transitions and notification/callback order still need field validation; notification posted before RINGING may be ignored, and no SIM banner is generated if the phone-state monitor is unavailable.
 - Caller TX logs now include 21-byte 5B43 sub-ID, count, length and local acceptance without raw identity. No change to Jupiter caller builder, keepalive, BLE transport, clock, telemetry, calibration, message replay or permissions.
 - Reference notes contain conflicting model-specific keepalive interpretations; no verified stock Jupiter activation sequence or capture is available. Native caller display remains unresolved until tested. A two-line synthetic diagnostic panel/text fallback experiment and native missed-call field integration are deferred to separate controlled changes; this build is the Android-side isolation step.
 
 Hardware test: disable official app, verify TVSRide Phone/Contacts/Call logs and notification listener grants, connect while parked, test unsaved and saved incoming calls, answer/reject, and confirm no stale popup. Record exact test time and whether green handset icon or caller text appears; export redacted diagnostics. If still absent, compare the supported native caller sequence with a bounded synthetic text-row diagnostic, not a guessed keepalive byte.
+
+### 2026-12-01 — Android #116 field report: caller/message rendering still FAIL
+
+Build provenance: #115 (source cebaeb0) passed CI including JVM tests, permission assertions and APK upload; #116 (source 2dda0a6) is the subsequent documentation-only rebuild of the same application logic, also passed CI. The owner installed #116; rotated redacted export explicitly records service startup v0.2.9-r116.69b67db at 21:29:43.200 (line 3024). All counts below start at that marker, excluding older r105 history. Export contains 43,572 lines. Times after midnight refer to the subsequent day; individual entries do not contain dates.
+
+- 21 observed RINGING events: 9 while last logged state CONNECTED, 10 DISCONNECTED, 2 CONNECTING. 17 native caller sequences and 3 generic call-text submissions reported written; not unique calls or cluster acknowledgments.
+- 15:07:06.427 RINGING while connected. Name-only alert at 15:07:06.911; sub 01/03/02 accepted 15:07:06.920–07.167. At 15:07:09.042 number, country and name all available; sub 01/03/02 accepted again through 15:07:09.285. IDLE 15:07:36.154, two clear frames 15:07:36.280. No recorded disconnect during ringing. Navigation notifications also occurred in this interval. Owner reports no call display; exact visual observation not timestamped to this particular event. Lines 42291–42412.
+- 12:24:28.849 RINGING; number/country available, no name; sub 01/03 accepted twice. OFFHOOK 12:24:30.215, clear submitted at 12:24:30.358; richer notification at 12:24:31.555 ignored outside ringing. Lines 34887–34930. This verifies phone-side ringing-only lifecycle, not visual clear.
+- 15:07:37.525 category=missed_call notification generated another native caller sequence after IDLE; after a subsequent disconnect, that stale alert was resent at 15:12:08.233–08.716 (lines 42420–42429, 43192–43217). The missed/outgoing opt-in path still shares native incoming frames; separate it from ringing and enforce bounded lifetime, no replay of stale call records. This may also block message replay via CALL priority; inspect before claiming causality.
+- 29 message notification observations: 5 CONNECTED, 5 CONNECTING, 19 DISCONNECTED; 4 reported completed message replays. At 14:45:00.567 WhatsApp observed while connected, 14:45:04.190 replay completed (3 sends, 2 rows). Navigation also active. Owner reports no message display. Do not attribute every unseen message to display protocol: most observations were offline.
+- 228 GATT disconnect records after #116 marker: 197 during CONNECTING and 31 after CONNECTED (last logged state). These counts include unsuccessful connection attempts and long unavailable periods; ignition/range not known. At final 16:31:47.558 RINGING the app was disconnected, despite number/country acquisition; no caller TX logged for that event. Duplicate connect suppression and successful reconnects observed.
+- Cluster photo shows 0 km/h, odometer 9368.1 km, average economy 51, range dashes and near-empty gauge appearance, Bluetooth indicator visible. No simultaneous app reading or call-state confirmation. Recommend refuel before further testing; do not interpret dashes as zero range or a telemetry regression without comparison.
+
+Conclusion: CALL-01 remains FAIL on hardware despite complete identity and accepted frames; Android lifecycle changes are partially validated, CALL-02 remains open for stale missed-call replay. BLE-01 and MSG-01 remain open. Next Phase 1B: stationary diagnostics with synthetic native caller and existing two-row text tests separately, no navigation during tests, connected/fresh state required, bounded duration and cleanup; trace sub-ID/acceptance and record actual handset icon/text. Fix missed-call classification and stale replay without touching unverified keepalive fields. Obtain a model-specific stock BLE capture if possible to compare activation, packet format and sequence; earlier capture difficulties are documented in docs/CAPTURE.md. No speculative calibration/control writes. No application change in this field-evidence update.
 
 ## 6. Open issues and priorities
 
@@ -352,4 +367,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from Phase 1A (#115, source cebaeb0; #113 failed test compilation). Confirm actual CI status, then test on Jupiter. CALL-01, CALL-02 and BLE-01 remain open.**
+**Resume from #116 field failure (Phase 1A lifecycle partially validated). Phase 1B is next: controlled display diagnostics and stale missed-call separation; CALL-01/02, BLE-01 and MSG-01 remain open.**
