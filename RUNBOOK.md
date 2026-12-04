@@ -19,7 +19,7 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Previous verified product build | [Android #131](https://github.com/rmpsdroid/tvsride/actions/runs/47320850185), success, 2026-12-04 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
 | Latest CI / owner-reported field APK | #135 text diagnostics 19/19 complete, 66/66 writes accepted; physical rows inconsistent; live SMS dedup unverified |
-| Next gate | #135 video confirms mixed normal/notification rows; isolate single-row display timing and clearing with short parked tests; preserve BLE recovery |
+| Next gate | #139 single-row diagnostics and BLE replacement handoff: verify CI before install; #135 rollback baseline |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -137,6 +137,8 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#129](https://github.com/rmpsdroid/tvsride/actions/runs/47318895149) | 2026-12-04 | `40b581a` separate Settings scroll states and saveable destination | Passed; artifact 15831348990 | Settings scroll fixes confirmed; diagnostics Back defect reported |
 | [#131](https://github.com/rmpsdroid/tvsride/actions/runs/47320850185) | 2026-12-04 | `a959865` diagnostics BackHandler | Passed; artifact 15833786832 | UI accepted; Find My Vehicle works; auto-recovery observed; SMS truncated |
 | [#135](https://github.com/rmpsdroid/tvsride/actions/runs/47345616088) | 2026-12-04 | `66a1407` retire old transport, filtered scan, dedup, width/pages and find logging | Passed; artifact 15847212883 | Synthetic text inconsistent; 66/66 accepted, 19/19 complete |
+| [#138](https://github.com/rmpsdroid/tvsride/actions/runs/47368514813) | 2026-12-04 | `457abfe` single-row tests and serialized close | In progress | Superseded |
+| [#139](https://github.com/rmpsdroid/tvsride/actions/runs/47368640255) | 2026-12-04 | `14eda7f` delayed-start timeout/ownership guards and tests | In progress | Pending |
 
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
@@ -377,6 +379,16 @@ BLE #135: 24 status-147 disconnect records (21 CONNECTING, 3 CONNECTED); 4 ready
 
 Decision: MSG-01 remains partial/fail for consistent readable text; avoid adding long live paging or more repeated writes. Next isolate one short synthetic first-row-only vs second-row-only message, compare one-shot vs bounded refresh with normal keepalive intact and nav off, verify whether empty-row clear affects either row; use short unmistakable tokens and observe whole display cycle. Consider a concise one-row live preview only after validating it; no long scrolling text while riding. Do not invent display activation or change keepalive/calibration bytes without evidence. Native caller remains unresolved. No code change in this review; preserve #135 baseline. Raw log/videos remain private.
 
+### 2026-12-04 — single-row diagnostics and serialized GATT replacement
+
+Owner approved individual display-row isolation rather than scrolling, alongside continued BLE reliability work. Product commits [457abfe](https://github.com/rmpsdroid/tvsride/commit/457abfe95dd9317f1814817c48205d442599f0f4) / [14eda7f](https://github.com/rmpsdroid/tvsride/commit/14eda7f15cdfda1d5af99e56225dff5f4631ecac). [Android #138](https://github.com/rmpsdroid/tvsride/actions/runs/47368514813): In progress; APK not verified; [Android #139](https://github.com/rmpsdroid/tvsride/actions/runs/47368640255): In progress; APK not verified. #139 supersedes #138 with delayed-start timeout/ownership correction and pending-connection policy regression test. Use #139 only after successful CI and artifact upload. Keep #135 as rollback baseline.
+
+Cluster Testing adds four prominent parked diagnostics, ROW1_ONCE (TOP), ROW2_ONCE (BOTTOM), ROW1_REFRESH (TOP x4), ROW2_REFRESH (BOTTOM x4). Existing 5B4C/5B63 row builders only. One-shot observes 10 s; refresh sends same one-row token four times at 2 s intervals and observes another 4 s. Clear only the targeted row on same connected link; preserve existing safety guards and keepalive. Earlier tests remain available separately; live message behavior unchanged. JVM regression verifies one row per round, correct header, single-row cleanup and bounded nominal test duration. Physical text dwell and clear behavior unverified.
+
+BLE: retire superseded client before replacement, chain old transport close jobs, defer new connect until prior close completes. Per-transport start gate distinguishes pending start from disconnected; suppress duplicate same-vehicle requests and let reconnect owner await start before terminal state. Guard timeout/failed-open ownership and prevent late opens; disconnect retires transport; serialize close and initial GATT callback identity check. Preserve #135 readiness, filtered scan, backoff, nav recovery and Find My semantics. No new wire layout, permissions, signing, or live message changes. No hardware validation or measured power savings. Close ordering applies within the service instance; Android controller-level teardown and callbacks still require field verification.
+
+Acceptance: install successful #139 over #135. Park, connect Jupiter, turn navigation mirroring off and stop route, dismiss alerts. Wait for normal cluster information, run four single-row buttons separately. For each note actual text appeared, steady vs intermittent/scrolling, approximate visibility duration, whether other row retained normal data and whether same row cleared; wait for normal display between cases. Stop on unsafe or unexpected behavior. Record blocked reason if any. Do not repeat old paging/native tests. Also check automatic connect on ignition ON, locked-phone OFF/ON cycle, return after 3–5 min unavailable, and navigation recovery on parked restart. Export one redacted log. Keep #135 fallback if connection regresses. Native caller unresolved; live SMS behavior/dedup still pending verification.
+
 ## 6. Open issues and priorities
 
 | ID | Priority | Issue / next action | Closure evidence |
@@ -493,4 +505,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from #135 field report: text rows render but compete with economy display; 19 completed tests, 66 accepted writes. Next short single-row timing/clearing isolation, no speculative activation; native caller unresolved.**
+**Resume from #139 candidate: isolate independent rows, verify BLE replacement handoff and navigation recovery; #135 fallback. Native caller unresolved; live SMS unchanged.**
