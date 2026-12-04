@@ -1,6 +1,6 @@
 # TVSRide — Living engineering and field-test runbook
 
-Last substantive update: 2026-12-01 (IST).
+Last substantive update: 2026-12-04 (IST).
 Maintainer baseline: Android CI build **#119**, source commit `8a40317`; latest owner field test #119.
 Product initiative: **TVSRide 2.0**; Android package `dev.tvsopen`; app version base `0.2.9` (the 2.0 name describes the UX initiative, not the APK version number).
 
@@ -19,7 +19,7 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Previous verified product build | [Android #115](https://github.com/rmpsdroid/tvsride/actions/runs/46451556551), success, 2026-11-30 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
 | Latest CI / owner-reported field APK | [Android #119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811); owner reports all native display tests no response and SMS inconsistent |
-| Next gate | #119 confirms 54/54 synthetic writes accepted, 0/7 native caller visual successes; obtain official Jupiter reference activation/framing, investigate lingering message guard |
+| Next gate | #124 nav liveness + completed-message/diagnostic guard corrections; verify CI before install; native caller reference unavailable |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -132,6 +132,7 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#116](https://github.com/rmpsdroid/tvsride/actions/runs/46451764905) | 2026-11-30 | `2dda0a6` runbook only | Passed; artifact 15393803838 | Caller/message display FAIL; lifecycle partially verified in logs |
 | [#118](https://github.com/rmpsdroid/tvsride/actions/runs/46635213296) | 2026-12-01 | `f595896` six synthetic display tests; transient call summaries and message TX metadata | Failed | Pending / superseded candidate |
 | [#119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811) | 2026-12-01 | `8a40317` test driver and lifecycle regression corrections; diagnostic job ownership | Passed; artifact 15481701198 | Native display 0/7; 54/54 synthetic writes accepted; SMS inconsistent; video review pending |
+| [#124](https://github.com/rmpsdroid/tvsride/actions/runs/47281465669) | 2026-12-04 | `e1b8698` upstream navigation liveness/replay + message completion/guard diagnostics | In progress | Pending |
 
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
@@ -294,6 +295,16 @@ An incidental live WhatsApp notification arrived 18:55:02.580, followed by six a
 
 Decision: CALL-01 now has strong isolation evidence against missing identity or reconnect as the sole cause. Do not repeat the same native packet variants or change 0x4A fields by guessing. Next obtain a model-specific reference from official TVS Connect: idle, incoming SIM ringing, answer, end, using a short controlled parked HCI capture if available on the Samsung. Compare exact frame types, length/checksum, payload, order, activation and timing against our known builders. Earlier Realme capture failure documented in docs/CAPTURE.md; don't require root or promise capture availability. If reference capture fails, inspect existing model-specific source evidence and keep native protocol unresolved. No new app code/build from this review; keep #119 installed pending protocol evidence. Original supplied video still not independently readable. Raw packet payloads are deliberately omitted from shared TVSRide export; do not publish personal caller data or unfiltered HCI/bugreport logs.
 
+### 2026-12-04 — upstream v0.3.7 review and navigation/message maintenance
+
+Owner reports HCI snoop attempt on Samsung S26 Ultra / One UI 9.5 beta yielded no snoop file in the bug report. Reference payload unavailable; reason unconfirmed. No further capture required now; continue independent development. CALL-01 remains unresolved.
+
+Upstream [v0.3.7](https://github.com/athulkrishna2015/TVSRideCompanion/tree/v0.3.7), master identical at review, commit 35951331261d7a0a318497be130187709c4ad0b4, versionCode 26, changelog Dec 2. [v0.3.3...v0.3.7](https://github.com/athulkrishna2015/TVSRideCompanion/compare/v0.3.3...v0.3.7): 15 commits, 11 files. v0.3.4 quiet-route liveness and maps picker; v0.3.5 active nav replay after reconnect; v0.3.6 retain provider across repost; v0.3.7 Google Maps large-icon arrow classifier (not hardware validated). No JupiterFrames, ClusterFrames, Keepalive or BLE transport changes in this interval. Full v0.2.9...v0.3.7: 62 commits, 67 files. Prior v0.3.3 BLE review remains relevant.
+
+Product commit [e1b8698](https://github.com/rmpsdroid/tvsride/commit/e1b869897389c2a10eb7e9aff8fe8f8615ef0cf0), [Android #124](https://github.com/rmpsdroid/tvsride/actions/runs/47281465669): In progress; APK not verified. Adapted v0.3.4–v0.3.6 nav liveness policy and JVM tests, active-notification replay on bind/reconnect, removal grace/recheck, retain route when listener unavailable, ignore distance-less reposts and unrelated non-navigation notices. Replay excludes calls/messages; preserves fork classification. Logs omit route text. Deferred picker and v0.3.7 icon classifier pending validation on target. Fork-specific correction: release exact completed message from Session without clearing newer same-key message or ringing call; two JVM lifecycle regressions. Join message replay cancellation before caller TX. Specific diagnostic block/interruption reasons; preserve parked/zero-speed/fresh/idle SIM/nav/alert/link guards. No version/signing/vehicle packet changes, no hardware validation. No wholesale merge.
+
+Test after successful CI: install #124 over #119. Park, nav off, receive real SMS/WhatsApp, let replay finish, check synthetic text test no longer blocked by completed alert. If blocked record exact reason. With nav on, start route parked, background Maps, cycle ignition parked, confirm current instruction resumes, cancel and check HUD clears. Export redacted log. Do not operate phone while riding. No need to repeat all native caller variants. CALL-01/02, MSG-01 and BLE-01 remain open. Next selective v0.3.3 BLE reliability work and model-specific protocol source review; no speculative activation changes.
+
 ## 6. Open issues and priorities
 
 | ID | Priority | Issue / next action | Closure evidence |
@@ -410,4 +421,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from #119 log confirmation: 0/7 native visual successes, 54/54 synthetic writes accepted, SMS inconsistent. Next official Jupiter caller activation/framing reference; no speculative packet changes. CALL-01/02, BLE-01 and MSG-01 remain open.**
+**Resume from #124 candidate after #119 field failure; review actual CI, test navigation recovery and message completion. Native caller reference capture unavailable; CALL-01/02, BLE-01 and MSG-01 remain open.**
