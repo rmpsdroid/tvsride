@@ -171,4 +171,30 @@ class SessionCallLifecycleTest {
         Session.setSimCallRinging(false)
         assertNull(Session.alert.value)
     }
+
+    @Test
+    fun completedMessageReleasesOnlyExactAlert() {
+        resetSession()
+        val first = ClusterAlert(ClusterAlert.Kind.MESSAGE, "Test", key = "same", messagePostedAtMs = 1L)
+        val later = first.copy(messagePostedAtMs = 2L)
+        Session.onAlert(first)
+        Session.onAlert(later)
+        Session.completeMessage(first)
+        assertEquals(later, Session.alert.value)
+        Session.completeMessage(later)
+        assertNull(Session.alert.value)
+    }
+
+    @Test
+    fun completedMessageCannotClearIncomingCallOrRestoreSentMessage() {
+        resetSession()
+        val msg = ClusterAlert(ClusterAlert.Kind.MESSAGE, "Test", key = "msg")
+        Session.onAlert(msg)
+        Session.setSimCallRinging(true)
+        Session.onSimIncomingAlert(ClusterAlert(ClusterAlert.Kind.CALL, "Test caller"))
+        Session.completeMessage(msg)
+        assertEquals(ClusterAlert.Kind.CALL, Session.alert.value?.kind)
+        Session.setSimCallRinging(false)
+        assertNull(Session.alert.value)
+    }
 }

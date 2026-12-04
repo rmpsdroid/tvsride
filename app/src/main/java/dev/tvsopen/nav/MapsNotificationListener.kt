@@ -61,6 +61,15 @@ class MapsNotificationListener : NotificationListenerService() {
 
     @Volatile
     private var activeNavKey: String? = null
+    private var activeNavPackage: String? = null
+    private var listenerBound = false
+    private var replayingNavigation = false
+    private var lastNavStepAt = 0L
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val n = sbn ?: return
@@ -87,6 +96,7 @@ class MapsNotificationListener : NotificationListenerService() {
         val selectedCall = pkg in prefs.extraCallPackages && CallDetection.looksLikeCall(title, text)
         val anyAppCall = prefs.mirrorAnyAppNotifications && CallDetection.looksLikeCall(title, text)
         if (structuralCall || phoneSourceCall || selectedCall || anyAppCall) {
+            if (replayingNavigation) return
             Log.i(TAG, "call notification observed from $pkg (category=$category, ongoing=$ongoing)")
             if (prefs.mirrorPhoneCalls) postCall(n.key, pkg, extras, title, text, category)
             return
@@ -105,10 +115,14 @@ class MapsNotificationListener : NotificationListenerService() {
                 distance >= 0)
 
         if (looksLikeNav) {
+            // Known maps packages also post unrelated promotions and notices.
+            // Never replay those as a route or replace a valid step with them.
+            if (!ongoing && category != Notification.CATEGORY_NAVIGATION && !hasNavExtras) return
             postNav(pkg, parsed, n.key)
             return
         }
 
+        if (replayingNavigation) return
         val hasMessageStyle = extractMessagingStyle(extras) != null
         val selectedMessage = pkg in prefs.extraMessagePackages
         val anyAppMessage = prefs.mirrorAnyAppNotifications && !ongoing
@@ -129,7 +143,15 @@ class MapsNotificationListener : NotificationListenerService() {
             pkg == "com.google.android.gms"
 
     private fun postNav(pkg: String, parsed: ParsedNav, key: String) {
+        if (parsed.distanceMeters < 0) {
+            Log.d(TAG, "ignoring distance-less nav repost")
+            return
+        }
         activeNavKey = key
+        activeNavPackage = pkg
+        lastNavStepAt = android.os.SystemClock.elapsedRealtime()
+        handler.removeCallbacks(navWatchdog)
+        handler.postDelayed(navWatchdog, NAV_STALE_MS)
         val step = NavInstruction(
             title = parsed.maneuver,
             street = parsed.street,
@@ -138,11 +160,7 @@ class MapsNotificationListener : NotificationListenerService() {
             pictogram = parsed.pictogram,
             provider = pkg,
         )
-        Log.i(
-            TAG,
-            "nav from $pkg: '${step.title}' / '${step.street}' " +
-                "d=${step.distanceMeters}m eta=${step.etaMinutes}m pic=${step.pictogram}",
-        )
+        Log.i(TAG, "nav step mirrored (provider=$pkg, pictogram available=${step.pictogram != null})")
         Session.onHud {
             it.copy(
                 active = true,
@@ -364,11 +382,16 @@ class MapsNotificationListener : NotificationListenerService() {
         if (activeNavKey == null || removed.key != activeNavKey) return
         activeNavKey = null
         pendingClear?.let { handler.removeCallbacks(it) }
+        // A removal can be a cancel/repost by Maps, not the route ending.
         pendingClear = Runnable {
-            Log.i(TAG, "navigation ended (${removed.packageName})")
-            Session.onHud { it.copy(active = false) }
-            _navigating.value = false
-            _instruction.value = null
+            pendingClear = null
+            if (hasLiveNavNotification(removed.packageName) != false) {
+                Log.i(TAG, "nav removal: route still live or listener unavailable")
+                handler.removeCallbacks(navWatchdog)
+                handler.postDelayed(navWatchdog, NAV_STALE_MS)
+            } else {
+                clearNav("navigation ended")
+            }
         }.also { handler.postDelayed(it, CLEAR_GRACE_MS) }
     }
 
@@ -376,20 +399,98 @@ class MapsNotificationListener : NotificationListenerService() {
     private var pendingClear: Runnable? = null
     private var pendingMessageClear: Runnable? = null
 
+    // null means the listener cannot establish liveness; it is not evidence
+    // that navigation ended. Non-Google providers can advertise nav extras.
+    private fun hasLiveNavNotification(pkg: String): Boolean? {
+        if (!listenerBound) return null
+        return runCatching {
+            activeNotifications.any { n ->
+                n.packageName == pkg && n.isOngoing &&
+                    (n.notification?.category == Notification.CATEGORY_NAVIGATION ||
+                        n.notification?.extras?.containsKey("android.app.extra.MAPS_MODE") == true ||
+                        n.notification?.extras?.containsKey("navigation.mode") == true)
+            }
+        }.getOrNull()
+    }
+
+    private fun clearNav(reason: String) {
+        Log.i(TAG, reason)
+        handler.removeCallbacks(navWatchdog)
+        pendingClear?.let { handler.removeCallbacks(it) }
+        pendingClear = null
+        activeNavKey = null
+        activeNavPackage = null
+        Session.onHud { it.copy(active = false) }
+        _navigating.value = false
+        _instruction.value = null
+    }
+
+    private val navWatchdog = object : Runnable {
+        override fun run() {
+            if (!Session.hud.value.active) return
+            val quiet = android.os.SystemClock.elapsedRealtime() - lastNavStepAt
+            val live = activeNavPackage?.let { hasLiveNavNotification(it) }
+            if (NavWatchdogPolicy.shouldClear(true, quiet, NAV_STALE_MS, live != false)) {
+                clearNav("navigation step timed out; clearing HUD")
+            } else {
+                handler.postDelayed(this, NAV_STALE_MS)
+            }
+        }
+    }
+
+    private fun replayNavigation() {
+        if (!listenerBound) return
+        val notifications = runCatching { activeNotifications }.getOrNull() ?: return
+        replayingNavigation = true
+        try {
+            notifications.filter { n ->
+                n.isOngoing && (n.notification?.category == Notification.CATEGORY_NAVIGATION ||
+                    n.notification?.extras?.containsKey("android.app.extra.MAPS_MODE") == true ||
+                    n.notification?.extras?.containsKey("navigation.mode") == true)
+            }.sortedBy { it.postTime }.forEach { onNotificationPosted(it) }
+        } finally {
+            replayingNavigation = false
+        }
+        val provider = activeNavPackage ?: Session.hud.value.provider
+        if (provider != null && Session.hud.value.active && hasLiveNavNotification(provider) == false) {
+            // Respect the repost grace on reconnect too.
+            handler.removeCallbacks(navWatchdog)
+            handler.postDelayed(navWatchdog, NAV_STALE_MS)
+            activeNavPackage = provider
+        }
+    }
+
+
     override fun onListenerConnected() {
         super.onListenerConnected()
+        listenerBound = true
+        replayNavigation()
         Log.i(TAG, "listener connected; allowed: ${allowedPackages().joinToString()}")
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        listenerBound = false
         Log.w(TAG, "listener disconnected — navigation mirroring unavailable")
         runCatching {
             requestRebind(ComponentName(this, MapsNotificationListener::class.java))
         }.onFailure { Log.w(TAG, "rebind request failed: ${it.message}") }
     }
 
+    override fun onDestroy() {
+        listenerBound = false
+        if (instance === this) instance = null
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
     companion object {
+        @Volatile private var instance: MapsNotificationListener? = null
+        fun replayActiveOnConnect() {
+            val listener = instance ?: return
+            listener.handler.post { if (instance === listener) listener.replayNavigation() }
+        }
+        private const val NAV_STALE_MS = 60_000L
         private const val TAG = "MapsNavListener"
         private const val EXTRA_MESSAGING_STYLE_KEY = "android.messagingStyle"
         private const val CLEAR_GRACE_MS = 12_000L

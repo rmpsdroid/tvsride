@@ -355,6 +355,14 @@ object Session {
         return true
     }
 
+    /** Release a completed message without clearing a newer repost or a call. */
+    @Synchronized
+    fun completeMessage(expected: ClusterAlert) {
+        if (expected.kind != ClusterAlert.Kind.MESSAGE) return
+        if (_pendingMessage.value == expected) _pendingMessage.value = null
+        if (_alert.value == expected) _alert.value = null
+    }
+
     @Synchronized
     fun clearAlert(key: String) {
         if (_pendingMessage.value?.key == key) _pendingMessage.value = null

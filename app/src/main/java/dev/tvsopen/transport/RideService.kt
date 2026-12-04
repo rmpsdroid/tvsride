@@ -14,6 +14,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.tvsopen.log.Log
+import dev.tvsopen.nav.MapsNotificationListener
 import dev.tvsopen.nav.NavInstruction
 import dev.tvsopen.nav.NavigationBridge
 import dev.tvsopen.nav.MessageTextFormatter
@@ -367,6 +368,7 @@ class RideService : android.app.Service() {
                             holdWakeLock()
                             if (RidePrefs.load(this@RideService).navigationMirroring) {
                                 b.startNavigation()
+                                MapsNotificationListener.replayActiveOnConnect()
                             }
                             applySavedClusterSettings()
                             if (driver.capabilities.keepalive) {
@@ -443,6 +445,10 @@ class RideService : android.app.Service() {
                             if (pendingMessageAlert?.let(::messageSignature) == signature) {
                                 pendingMessageAlert = null
                             }
+                            // Submission is finished, not a hardware display ACK.
+                            // Release only this exact message; a newer notification
+                            // with the same Android key or a ringing call must survive.
+                            Session.completeMessage(next)
                             Log.i(
                                 TAG,
                                 "cluster message alert replayed " +
@@ -475,7 +481,7 @@ class RideService : android.app.Service() {
 
                     when (alert?.kind) {
                         ClusterAlert.Kind.CALL -> {
-                            messageReplayJob?.cancel()
+                            messageReplayJob?.cancelAndJoin()
                             messageReplayJob = null
                             // Session owns any message that arrived during the
                             // call and will restore it when the call ends.
@@ -666,18 +672,29 @@ class RideService : android.app.Service() {
     private fun frameHeader(frame: ByteArray): String =
         frame.take(2).joinToString("") { "%02X".format(it.toInt() and 0xFF) }
 
-    private fun testAllowed(transport: ScooterBleService): Boolean {
+    private fun clusterTestBlockReason(transport: ScooterBleService): String? {
         val telemetry = Session.telemetry.value
         val age = System.currentTimeMillis() - telemetry.lastSpeedAt
-        return ble === transport && !tearingDown &&
-            lastModel == VehicleModel.JUPITER_110 &&
-            transport.state.value == ConnectionState.CONNECTED &&
-            Session.connection.value.state == ConnectionState.CONNECTED &&
-            telemetry.speedKmh == 0 && age in 0..5_000L &&
-            !RidePrefs.load(applicationContext).navigationMirroring &&
-            !Session.hud.value.active &&
-            simState == TelephonyManager.CALL_STATE_IDLE &&
-            Session.alert.value == null
+        return when {
+            ble !== transport || tearingDown -> "link changing"
+            lastModel != VehicleModel.JUPITER_110 -> "Jupiter 110 required"
+            transport.state.value != ConnectionState.CONNECTED ||
+                Session.connection.value.state != ConnectionState.CONNECTED -> "not connected"
+            telemetry.speedKmh != 0 -> "zero speed required"
+            age !in 0..5_000L -> "speed telemetry stale"
+            RidePrefs.load(applicationContext).navigationMirroring -> "turn navigation mirroring off"
+            Session.hud.value.active -> "active navigation route"
+            simState != TelephonyManager.CALL_STATE_IDLE -> "SIM not confirmed idle"
+            Session.alert.value != null -> "active phone alert"
+            pendingMessageIfFresh() != null -> "pending message replay"
+            else -> null
+        }
+    }
+
+    private fun testAllowed(transport: ScooterBleService): Boolean {
+        val reason = clusterTestBlockReason(transport) ?: return true
+        Log.i(TAG, "cluster test interrupted: $reason")
+        return false
     }
 
     @Synchronized
@@ -689,11 +706,15 @@ class RideService : android.app.Service() {
         }
         val transport = ble
         val activeDriver = driver
-        if (transport == null || activeDriver == null || !testAllowed(transport) ||
-            pendingMessageIfFresh() != null
-        ) {
-            Session.setClusterTestStatus("Blocked: connect Jupiter 110, park, turn navigation off and dismiss alerts.")
-            Log.i(TAG, "cluster test blocked by connection, speed, navigation or alert guard")
+        if (transport == null || activeDriver == null) {
+            Session.setClusterTestStatus("Blocked: no active transport")
+            Log.i(TAG, "cluster test blocked: no active transport")
+            return
+        }
+        val reason = clusterTestBlockReason(transport)
+        if (reason != null) {
+            Session.setClusterTestStatus("Blocked: $reason")
+            Log.i(TAG, "cluster test blocked: $reason")
             return
         }
         val frames = ClusterDisplayTest.frames(test, activeDriver)
