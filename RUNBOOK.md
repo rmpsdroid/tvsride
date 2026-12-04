@@ -19,7 +19,7 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Previous verified product build | [Android #135](https://github.com/rmpsdroid/tvsride/actions/runs/47345616088), success, 2026-12-04 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
 | Latest CI / owner-reported field APK | #135 text diagnostics 19/19 complete, 66/66 writes accepted; physical rows inconsistent; live SMS dedup unverified |
-| Next gate | #139 passed CI; single-row and BLE field tests pending; review property-aware GATT writes from fork network |
+| Next gate | #142 community GATT/rebind integration: verify CI; skip standalone #139 test; scheduler and remaining contribution review next |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -137,8 +137,9 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#129](https://github.com/rmpsdroid/tvsride/actions/runs/47318895149) | 2026-12-04 | `40b581a` separate Settings scroll states and saveable destination | Passed; artifact 15831348990 | Settings scroll fixes confirmed; diagnostics Back defect reported |
 | [#131](https://github.com/rmpsdroid/tvsride/actions/runs/47320850185) | 2026-12-04 | `a959865` diagnostics BackHandler | Passed; artifact 15833786832 | UI accepted; Find My Vehicle works; auto-recovery observed; SMS truncated |
 | [#135](https://github.com/rmpsdroid/tvsride/actions/runs/47345616088) | 2026-12-04 | `66a1407` retire old transport, filtered scan, dedup, width/pages and find logging | Passed; artifact 15847212883 | Synthetic text inconsistent; 66/66 accepted, 19/19 complete |
-| [#138](https://github.com/rmpsdroid/tvsride/actions/runs/47368514813) | 2026-12-04 | `457abfe` single-row tests and serialized close | In progress | Superseded |
-| [#139](https://github.com/rmpsdroid/tvsride/actions/runs/47368640255) | 2026-12-04 | `14eda7f` delayed-start timeout/ownership guards and tests | Passed; artifact 15859137401 | Pending |
+| [#138](https://github.com/rmpsdroid/tvsride/actions/runs/47368514813) | 2026-12-04 | `457abfe` single-row tests and serialized close | Passed; artifact 15858536452 | Superseded |
+| [#139](https://github.com/rmpsdroid/tvsride/actions/runs/47368640255) | 2026-12-04 | `14eda7f` delayed-start timeout/ownership guards and tests | Passed; artifact 15859137401 | Standalone field test skipped by owner |
+| [#142](https://github.com/rmpsdroid/tvsride/actions/runs/47370400514) | 2026-12-04 | `95bf4ea` property-aware GATT writes and listener recovery; fork register | In progress | Pending |
 
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
@@ -381,7 +382,7 @@ Decision: MSG-01 remains partial/fail for consistent readable text; avoid adding
 
 ### 2026-12-04 — single-row diagnostics and serialized GATT replacement
 
-Owner approved individual display-row isolation rather than scrolling, alongside continued BLE reliability work. Product commits [457abfe](https://github.com/rmpsdroid/tvsride/commit/457abfe95dd9317f1814817c48205d442599f0f4) / [14eda7f](https://github.com/rmpsdroid/tvsride/commit/14eda7f15cdfda1d5af99e56225dff5f4631ecac). [Android #138](https://github.com/rmpsdroid/tvsride/actions/runs/47368514813): In progress; APK not verified; [Android #139](https://github.com/rmpsdroid/tvsride/actions/runs/47368640255): Passed; artifact 15859137401. #139 supersedes #138 with delayed-start timeout/ownership correction and pending-connection policy regression test. Use #139 only after successful CI and artifact upload. Keep #135 as rollback baseline.
+Owner approved individual display-row isolation rather than scrolling, alongside continued BLE reliability work. Product commits [457abfe](https://github.com/rmpsdroid/tvsride/commit/457abfe95dd9317f1814817c48205d442599f0f4) / [14eda7f](https://github.com/rmpsdroid/tvsride/commit/14eda7f15cdfda1d5af99e56225dff5f4631ecac). [Android #138](https://github.com/rmpsdroid/tvsride/actions/runs/47368514813): Passed; artifact 15858536452; [Android #139](https://github.com/rmpsdroid/tvsride/actions/runs/47368640255): Passed; artifact 15859137401. #139 supersedes #138 with delayed-start timeout/ownership correction and pending-connection policy regression test. Use #139 only after successful CI and artifact upload. Keep #135 as rollback baseline.
 
 Cluster Testing adds four prominent parked diagnostics, ROW1_ONCE (TOP), ROW2_ONCE (BOTTOM), ROW1_REFRESH (TOP x4), ROW2_REFRESH (BOTTOM x4). Existing 5B4C/5B63 row builders only. One-shot observes 10 s; refresh sends same one-row token four times at 2 s intervals and observes another 4 s. Clear only the targeted row on same connected link; preserve existing safety guards and keepalive. Earlier tests remain available separately; live message behavior unchanged. JVM regression verifies one row per round, correct header, single-row cleanup and bounded nominal test duration. Physical text dwell and clear behavior unverified.
 
@@ -401,6 +402,14 @@ Priority references:
 - [Carri2310 RTR](https://github.com/Carri2310/TVSRideCompanionRTR) Apache support; Shamik69 sensor/GPS diagnostic branch; neither established a Jupiter caller/SMS fix in inspected material.
 
 No verified Jupiter 110 caller activation or stable message popup found in inspected forks. No source port yet; review exact commit/license and hardware applicability before borrowing. No product code change. Preserve #139 tests; next priority property-aware BLE write review with callback safety and unchanged Jupiter protocol. 
+
+### 2026-12-04 — #142 first community integration batch
+
+Owner elects to skip standalone #139 field test, retain its changes and proceed through community integration priorities. #135 remains latest hardware-tested baseline; #139 CI passed, but its new row/connection handoff changes are not independently field validated. No demand to repeat #139 tests. [Community fork integration register](docs/FORK_INTEGRATION.md) records all 11 discovered fork owners, feature branches, inspected source blobs, individual contribution categories, attribution, adaptation/overlap/deferred decisions, compatibility and licensing constraints. Not exhaustive commit-level review; remaining source inspection is tracked, including small changes. Existing CC BY-NC 4.0 license matches inspected Kasun branch.
+
+Product commit [95bf4ea](https://github.com/rmpsdroid/tvsride/commit/95bf4ea54c9c13417d175e1115cb970749087148), [Android #142](https://github.com/rmpsdroid/tvsride/actions/runs/47370400514): In progress; APK not verified. Adapted Kasun-Vishvajith diagnostic branch GattWritePolicy and response-write approach: use no-response if advertised, else response when supported, reject unsupported properties during discovery; log selected mode; mutex covers response completion, verify client/characteristic ownership; cancellation cannot release an accepted response operation early, bounded 2-second response timeout closes ambiguous current GATT and existing reconnect policy recovers, retire/close resolves pending wait; preserve 120 ms pacing, prior no-response behavior, #139 handoff, existing protocol/keepalive/telemetry. Callback status is not physical display confirmation. No new raw payload logging. Adapted shared NotificationRebindGate: when access granted but listener unbound, request rebind on app resume or disconnect, 10-second throttle reset at bind; do not replay old call/message notifications. Five pure JVM tests added for mode and rebind gate; callback timing still requires Android/hardware verification. No new permissions or packet layouts. Jupiter actual mode not inferred from Raider evidence. 
+Next: inspect remaining Kasun continuity/telemetry/diagnostic details and sudheepm scheduler design (one in-flight, monotonic clock, keepalive priority, cancellation/expiry, paired updates). Avoid borrowing TFT timings; inspect model-neutral design before live change. Alternate combined caller frame already exists in PacketBuilder but not Jupiter validated; defer live use. anas43950 backup/import/ride rules, Aadithya routing, Carri Spanish nav/model support, Shamik sensor capture, ten24bytes picker overlap and all remaining owners retained in register; no claims of comprehensive line-by-line review. No wholesale fork merge.
+Field gate only after CI success: use #142 or later consolidated candidate, not #139; verify connection/recovery with ignition and screen lock, normal navigation, observe GATT mode in redacted logs; if convenient individual row tests retained, no demand repeat all prior tests. Keep #135 known hardware baseline. Native caller and consistent text unresolved; Vehicle Care/backup remain deferred.
 
 ## 6. Open issues and priorities
 
@@ -518,4 +527,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from #139 CI success: independent row and BLE hardware tests pending. Review Kasun property-aware GATT writes after field report. No verified native Jupiter caller fix in reviewed forks.**
+**Resume from #142 first community integration batch. Owner skips standalone #139 test; preserve #135 hardware baseline. Check CI, review remaining fork contributions and scheduler; native caller and consistent SMS remain open.**
