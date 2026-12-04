@@ -24,6 +24,9 @@ internal object RideConnectionPolicy {
     // At most one retry of a failed service-discovery request on the same GATT.
     fun canRetryDiscovery(attempts: Int): Boolean = attempts == 1
 
+    fun effectiveState(actual: ConnectionState, waitingToStart: Boolean): ConnectionState =
+        if (actual == ConnectionState.DISCONNECTED && waitingToStart) ConnectionState.CONNECTING else actual
+
     fun isDuplicateActiveConnection(
         currentAddress: String?,
         currentModel: VehicleModel,

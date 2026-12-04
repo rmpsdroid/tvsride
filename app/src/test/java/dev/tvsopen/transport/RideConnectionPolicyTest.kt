@@ -90,4 +90,14 @@ class RideConnectionPolicyTest {
         assertFalse(RideConnectionPolicy.canRetryDiscovery(2))
         assertFalse(RideConnectionPolicy.canRetryDiscovery(100))
     }
+
+    @Test
+    fun pendingReplacementCountsAsConnecting() {
+        assertEquals(ConnectionState.CONNECTING, RideConnectionPolicy.effectiveState(ConnectionState.DISCONNECTED, true))
+        assertEquals(ConnectionState.DISCONNECTED, RideConnectionPolicy.effectiveState(ConnectionState.DISCONNECTED, false))
+        assertEquals(ConnectionState.CONNECTED, RideConnectionPolicy.effectiveState(ConnectionState.CONNECTED, true))
+        assertTrue(RideConnectionPolicy.isDuplicateActiveConnection(
+            address, model, RideConnectionPolicy.effectiveState(ConnectionState.DISCONNECTED, true), address, model
+        ))
+    }
 }

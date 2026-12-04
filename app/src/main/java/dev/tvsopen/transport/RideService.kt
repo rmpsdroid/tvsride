@@ -314,25 +314,20 @@ class RideService : android.app.Service() {
                     false
                 }
             }
-            startGate.complete(started)
             if (!started) {
-            val alreadyUp = Session.connection.value.state == ConnectionState.CONNECTED
-            val reason = when {
-                transport.adapter == null -> "no Bluetooth adapter"
-                alreadyUp -> "already connected"
-                else -> "retrying BLE link"
-            }
-            Log.w(TAG, "connect not started: $reason")
-            notify("Waiting for scooter ($reason)…")
-            Session.onConnection(ConnectionState.DISCONNECTED, model, address)
                 runCatching { transport.disconnect() }
                 synchronized(this@RideService) {
-                    if (ble === transport && !tearingDown && transport.adapter != null) {
-                        scheduleReconnect(address, model, transport)
-                    }
+                    if (ble !== transport || tearingDown) return@launch
+                    val reason = if (transport.adapter == null) "no Bluetooth adapter" else "retrying BLE link"
+                    Log.w(TAG, "connect not started: $reason")
+                    notify("Waiting for scooter ($reason)…")
+                    Session.onConnection(ConnectionState.DISCONNECTED, model, address)
+                    startGate.complete(false)
+                    if (transport.adapter != null) scheduleReconnect(address, model, transport)
                 }
                 return@launch
             }
+            startGate.complete(true)
 
             // Link state collection begins only after the old client closed.
             launch {
@@ -954,10 +949,11 @@ class RideService : android.app.Service() {
 
     private fun effectiveConnectionState(): ConnectionState? {
         val transport = ble ?: return null
-        return if (transport.state.value == ConnectionState.DISCONNECTED &&
+        return RideConnectionPolicy.effectiveState(
+            transport.state.value,
             transportStart?.isCompleted == false && linkJob?.isActive == true &&
-            Session.connection.value.state == ConnectionState.CONNECTING
-        ) ConnectionState.CONNECTING else transport.state.value
+                Session.connection.value.state == ConnectionState.CONNECTING,
+        )
     }
 
     @Synchronized
@@ -1015,7 +1011,16 @@ class RideService : android.app.Service() {
                 }
                 if (terminal != ConnectionState.CONNECTED) {
                     Log.w(TAG, "reconnect attempt #${attempt + 1} timed out or disconnected")
-                    transport.first?.retire()
+                    synchronized(this@RideService) {
+                        if (reconnectJob !== owner || ble !== transport.first || tearingDown) return@launch
+                        transport.first?.retire()
+                        // A timeout waiting for an old client to close must not
+                        // leave a pending start gate or permit a later GATT open.
+                        if (transport.second?.complete(false) == true) {
+                            linkJob?.cancel()
+                            Session.onConnection(ConnectionState.DISCONNECTED, model, address)
+                        }
+                    }
                     runCatching { transport.first?.disconnect() }
                     retryAgain = true
                 } else {

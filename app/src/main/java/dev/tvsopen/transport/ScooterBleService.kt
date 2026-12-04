@@ -207,6 +207,7 @@ class ScooterBleService(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     private fun closeGatt(g: BluetoothGatt) {
         if (gatt !== g) {
             runCatching { g.close() }
@@ -303,7 +304,8 @@ class ScooterBleService(private val context: Context) {
 
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            if (retired || g !== gatt) {
+            // Wait for connectGatt to publish the client before checking identity.
+            if (synchronized(this@ScooterBleService) { retired || g !== gatt }) {
                 Log.d(TAG, "ignoring connection callback from a stale GATT client")
                 runCatching { g.close() }
                 return
