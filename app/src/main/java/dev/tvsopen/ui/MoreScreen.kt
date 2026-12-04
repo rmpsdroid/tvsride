@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,6 +56,7 @@ import dev.tvsopen.transport.ClusterDisplayTest
 import dev.tvsopen.protocol.VehicleModel
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -120,7 +122,14 @@ fun MoreScreen(
     val selected = categories.firstOrNull { it.name == selectedCategory }
     BackHandler(enabled = selected != null) { selectedCategory = null }
 
+    // The category list must retain its own scroll offset while a detail page
+    // is open. Each new detail visit starts at the heading, not at the list's
+    // offset or the previous category's last item.
+    val categoryListState = rememberLazyListState()
+    val detailListState = key(selectedCategory) { rememberLazyListState() }
+
     LazyColumn(
+        state = if (selected == null) categoryListState else detailListState,
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

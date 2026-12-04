@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -161,6 +162,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         var tab by rememberSaveable { mutableStateOf(0) }
         var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+        val settingsStateHolder = rememberSaveableStateHolder()
         var findMy by rememberSaveable { mutableStateOf(false) }
         var navMirroring by rememberSaveable {
             mutableStateOf(RidePrefs.load(this@MainActivity).navigationMirroring)
@@ -273,52 +275,55 @@ class MainActivity : AppCompatActivity() {
                     } else if (tab == 1) {
                         TripsScreen(parked = parked)
                     } else {
-                        MoreScreen(
-                            connection = connection,
-                            riderName = RidePrefs.load(this@MainActivity).riderName,
-                            onRiderNameChange = { name ->
-                                RidePrefs.load(this@MainActivity).riderName = name
-                                if (hasBlePermission()) {
-                                    send(RideService.ACTION_UPDATE_RIDER_NAME)
-                                }
-                            },
-                            keepScreenOn = keepScreenOn,
-                            onKeepScreenOnChange = {
-                                RidePrefs.load(this@MainActivity).updateKeepScreenOn(it)
-                            },
-                            autoConnect = autoConnect,
-                            onAutoConnectChange = onAutoConnectChange,
-                            notificationAccessGranted = hasNotificationAccess,
-                            onOpenNotificationAccess = onOpenNotificationAccess,
-                            onScan = onScan,
-                            onDisconnect = onDisconnect,
-                            navMirroring = navMirroring,
-                            onNavMirrorChange = { on ->
-                                navMirroring = on
-                                RidePrefs.load(this@MainActivity).navigationMirroring = on
-                                onNavMirrorChange(
-                                    if (on) RideService.ACTION_START_NAV
-                                    else RideService.ACTION_STOP_NAV,
-                                )
-                            },
-                            rideMode = rideMode,
-                            onRideModeChange = { on ->
-                                RidePrefs.load(this@MainActivity).updateRideMode(on)
-                                Session.setRideMode(on)
-                            },
-                            onSetBrightness = { level ->
-                                sendWithExtras(RideService.ACTION_SET_BRIGHTNESS) {
-                                    putExtra(RideService.EXTRA_VALUE, level)
-                                }
-                            },
-                            onSetCalibration = { cmd, seconds ->
-                                sendWithExtras(RideService.ACTION_SET_CALIBRATION) {
-                                    putExtra(RideService.EXTRA_CAL_CMD, cmd)
-                                    putExtra(RideService.EXTRA_VALUE, seconds)
-                                }
-                            },
-                            onOpenDiagnostics = { showDiagnostics = true },
-                        )
+                        // Preserve the Settings destination when opening logs or the scanner.
+                        settingsStateHolder.SaveableStateProvider("settings") {
+                            MoreScreen(
+                                connection = connection,
+                                riderName = RidePrefs.load(this@MainActivity).riderName,
+                                onRiderNameChange = { name ->
+                                    RidePrefs.load(this@MainActivity).riderName = name
+                                    if (hasBlePermission()) {
+                                        send(RideService.ACTION_UPDATE_RIDER_NAME)
+                                    }
+                                },
+                                keepScreenOn = keepScreenOn,
+                                onKeepScreenOnChange = {
+                                    RidePrefs.load(this@MainActivity).updateKeepScreenOn(it)
+                                },
+                                autoConnect = autoConnect,
+                                onAutoConnectChange = onAutoConnectChange,
+                                notificationAccessGranted = hasNotificationAccess,
+                                onOpenNotificationAccess = onOpenNotificationAccess,
+                                onScan = onScan,
+                                onDisconnect = onDisconnect,
+                                navMirroring = navMirroring,
+                                onNavMirrorChange = { on ->
+                                    navMirroring = on
+                                    RidePrefs.load(this@MainActivity).navigationMirroring = on
+                                    onNavMirrorChange(
+                                        if (on) RideService.ACTION_START_NAV
+                                        else RideService.ACTION_STOP_NAV,
+                                    )
+                                },
+                                rideMode = rideMode,
+                                onRideModeChange = { on ->
+                                    RidePrefs.load(this@MainActivity).updateRideMode(on)
+                                    Session.setRideMode(on)
+                                },
+                                onSetBrightness = { level ->
+                                    sendWithExtras(RideService.ACTION_SET_BRIGHTNESS) {
+                                        putExtra(RideService.EXTRA_VALUE, level)
+                                    }
+                                },
+                                onSetCalibration = { cmd, seconds ->
+                                    sendWithExtras(RideService.ACTION_SET_CALIBRATION) {
+                                        putExtra(RideService.EXTRA_CAL_CMD, cmd)
+                                        putExtra(RideService.EXTRA_VALUE, seconds)
+                                    }
+                                },
+                                onOpenDiagnostics = { showDiagnostics = true },
+                            )
+                        }
                     }
                 }
             }
