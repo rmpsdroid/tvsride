@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.content.Context
 import android.os.Build
@@ -67,7 +68,8 @@ class ScooterBleService(private val context: Context) {
     private val writeLock = Mutex()
     @Volatile
     private var gatt: BluetoothGatt? = null
-    private var writeChar: BluetoothGattCharacteristic? = null
+    @Volatile private var writeChar: BluetoothGattCharacteristic? = null
+    @Volatile private var retired = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -92,7 +94,7 @@ class ScooterBleService(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun connect(address: String, config: GattConfig = GattConfig.DEFAULT): Boolean {
-        if (gatt != null) return false
+        if (retired || gatt != null) return false
         val a = adapter ?: return false
         if (!a.isEnabled) {
             Log.i(TAG, "Bluetooth disabled; connection deferred")
@@ -113,7 +115,7 @@ class ScooterBleService(private val context: Context) {
         val scanCallback = if (scanner != null) {
             object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult?) {
-                    if (result?.device?.address.equals(address, ignoreCase = true)) {
+                    if (!retired && result?.device?.address.equals(address, ignoreCase = true)) {
                         Log.i(TAG, "saved scooter advertisement found")
                         runCatching { scanner.stopScan(this) }
                         mainHandler.post { openGatt() }
@@ -129,11 +131,14 @@ class ScooterBleService(private val context: Context) {
             null
         }
 
-        openGatt = {
+        openGatt = { synchronized(this) {
+            mainHandler.removeCallbacks(openGatt)
             if (scanCallback != null && scanner != null) {
                 runCatching { scanner.stopScan(scanCallback) }
             }
-            if (gatt == null && _state.value == ConnectionState.CONNECTING) {
+            activeScanner = null
+            activeScanCallback = null
+            if (!retired && gatt == null && _state.value == ConnectionState.CONNECTING) {
                 gatt = try { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     device.connectGatt(
                         context,
@@ -156,11 +161,12 @@ class ScooterBleService(private val context: Context) {
                     _state.value = ConnectionState.DISCONNECTED
                 }
             }
-        }
+        } }
 
         if (scanner != null && scanCallback != null && a.isEnabled) {
             val startedScan = runCatching {
-                scanner.startScan(null, android.bluetooth.le.ScanSettings.Builder().build(), scanCallback)
+                val filter = ScanFilter.Builder().setDeviceAddress(address).build()
+                scanner.startScan(listOf(filter), android.bluetooth.le.ScanSettings.Builder().build(), scanCallback)
                 true
             }.getOrDefault(false)
             if (startedScan) {
@@ -173,6 +179,13 @@ class ScooterBleService(private val context: Context) {
 
         openGatt()
         return gatt != null
+    }
+
+    // Superseded transport must not open a delayed GATT client.
+    @Synchronized
+    fun retire() {
+        retired = true
+        mainHandler.removeCallbacksAndMessages(null)
     }
 
     @SuppressLint("MissingPermission")
@@ -225,7 +238,7 @@ class ScooterBleService(private val context: Context) {
         }
         val g = gatt
         val ch = writeChar
-        if (g == null || ch == null || _state.value != ConnectionState.CONNECTED) {
+        if (retired || g == null || ch == null || _state.value != ConnectionState.CONNECTED) {
             if (!dropWarned) {
                 dropWarned = true
                 val why = when {
@@ -243,7 +256,7 @@ class ScooterBleService(private val context: Context) {
             delay(INTER_WRITE_DELAY_MS - sinceLast)
         }
         // The link may have dropped during the pacing delay.
-        if (gatt !== g || writeChar !== ch || _state.value != ConnectionState.CONNECTED) {
+        if (retired || gatt !== g || writeChar !== ch || _state.value != ConnectionState.CONNECTED) {
             return@withLock false
         }
 
@@ -289,7 +302,7 @@ class ScooterBleService(private val context: Context) {
 
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            if (g !== gatt) {
+            if (retired || g !== gatt) {
                 Log.d(TAG, "ignoring connection callback from a stale GATT client")
                 runCatching { g.close() }
                 return
@@ -326,7 +339,7 @@ class ScooterBleService(private val context: Context) {
 
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            if (g !== gatt) return
+            if (retired || g !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 retryDiscovery(g, "status=$status")
                 return
@@ -354,7 +367,7 @@ class ScooterBleService(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
-            if (g !== gatt) return
+            if (retired || g !== gatt) return
             emit(BleFrame(BleFrame.Direction.INBOUND, value, System.currentTimeMillis()))
         }
 
@@ -364,14 +377,14 @@ class ScooterBleService(private val context: Context) {
             g: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
         ) {
-            if (g !== gatt) return
+            if (retired || g !== gatt) return
             @Suppress("DEPRECATION")
             val v = characteristic.value ?: return
             emit(BleFrame(BleFrame.Direction.INBOUND, v, System.currentTimeMillis()))
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            if (g !== gatt) return
+            if (retired || g !== gatt) return
             Log.i(TAG, "MTU=$mtu status=$status")
             startDiscovery(g)
         }
@@ -381,7 +394,7 @@ class ScooterBleService(private val context: Context) {
             descriptor: BluetoothGattDescriptor,
             status: Int,
         ) {
-            if (g !== gatt) {
+            if (retired || g !== gatt) {
                 Log.d(TAG, "ignoring descriptor write from a closed client")
                 return
             }
@@ -399,7 +412,7 @@ class ScooterBleService(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun writeNextCccd(g: BluetoothGatt) {
-        if (g !== gatt) return
+        if (retired || g !== gatt) return
         val next = synchronized(cccdLock) {
             if (cccdQueue.isNotEmpty()) cccdQueue.removeFirst() else null
         } ?: run {
@@ -449,7 +462,7 @@ class ScooterBleService(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun startDiscovery(g: BluetoothGatt) {
-        if (g !== gatt || discoveryStarted || discoveryRetryPending) return
+        if (retired || g !== gatt || discoveryStarted || discoveryRetryPending) return
         discoveryStarted = true
         discoveryAttempts++
         mainHandler.removeCallbacksAndMessages(null)
@@ -457,7 +470,7 @@ class ScooterBleService(private val context: Context) {
     }
 
     private fun retryDiscovery(g: BluetoothGatt, reason: String) {
-        if (g !== gatt || discoveryRetryPending) return
+        if (retired || g !== gatt || discoveryRetryPending) return
         if (!RideConnectionPolicy.canRetryDiscovery(discoveryAttempts)) {
             failSetup(g, "service discovery failed after $discoveryAttempts attempts ($reason)")
             return
@@ -474,7 +487,7 @@ class ScooterBleService(private val context: Context) {
     }
 
     private fun failSetup(g: BluetoothGatt, reason: String) {
-        if (g !== gatt) return
+        if (retired || g !== gatt) return
         Log.w(TAG, "GATT setup failed: $reason")
         closeGatt(g)
         _state.value = ConnectionState.DISCONNECTED

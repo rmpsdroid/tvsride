@@ -18,4 +18,16 @@ class ClusterDisplayTestTest {
         }
     }
     @Test fun repeatTestIsBounded() = assertEquals(3, ClusterDisplayTest.MESSAGE_REPEAT.repeats)
+
+    @Test fun widthAndPageTestsUseTwoRows() {
+        val width = ClusterDisplayTest.rounds(ClusterDisplayTest.TEXT_WIDTH, driver)
+        assertEquals(1, width.size)
+        assertEquals(listOf(0x4C, 0x63), width.single().map { it[1].toInt() and 255 })
+        val pages = ClusterDisplayTest.rounds(ClusterDisplayTest.TEXT_PAGES, driver)
+        assertEquals(3, pages.size)
+        assertTrue(pages.all { it.size == 2 })
+        assertFalse(pages[0][1].contentEquals(pages[1][1]))
+        assertFalse(pages[1][1].contentEquals(pages[2][1]))
+        assertEquals(3000, ClusterDisplayTest.TEXT_PAGES.intervalMs)
+    }
 }

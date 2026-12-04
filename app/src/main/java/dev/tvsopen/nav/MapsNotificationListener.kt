@@ -273,6 +273,8 @@ class MapsNotificationListener : NotificationListenerService() {
         }
     }
 
+    private val messageDedup = MessageRepostPolicy()
+
     private fun postMessage(
         key: String,
         postedAtMs: Long,
@@ -296,6 +298,11 @@ class MapsNotificationListener : NotificationListenerService() {
             info.count > 1 -> "$app: ${info.count} msgs"
             else -> app.ifBlank { "Message" }
         }
+        if (messageDedup.isRepost(key, info.title, info.body, info.count, info.messageTimeMs,
+                withText, android.os.SystemClock.elapsedRealtime())) {
+            Log.i(TAG, "duplicate message update suppressed (provider=$pkg)")
+            return
+        }
         // Do not write message contents to the diagnostic log when text mirroring is enabled.
         Log.i(
             TAG,
@@ -314,7 +321,7 @@ class MapsNotificationListener : NotificationListenerService() {
         )
     }
 
-    private data class MessageInfo(val title: String, val count: Int, val body: String)
+    private data class MessageInfo(val title: String, val count: Int, val body: String, val messageTimeMs: Long? = null)
 
     private fun extractMessageInfo(
         extras: Bundle,
@@ -332,7 +339,7 @@ class MapsNotificationListener : NotificationListenerService() {
             val sender = newest?.senderPerson?.name?.toString()?.trim().orEmpty()
                 .ifBlank { conv }
             val body = newest?.text?.toString()?.trim().orEmpty().ifBlank { fallbackBody }
-            return MessageInfo(sender.ifBlank { fallbackTitle }, count.coerceAtLeast(1), body)
+            return MessageInfo(sender.ifBlank { fallbackTitle }, count.coerceAtLeast(1), body, newest?.timestamp?.takeIf { it > 0L })
         }
         return MessageInfo(fallbackTitle, 1, fallbackBody)
     }
@@ -368,6 +375,7 @@ class MapsNotificationListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val removed = sbn ?: return
         val key = removed.key
+        messageDedup.forget(key)
         val currentAlert = Session.alert.value
         if (currentAlert?.kind == ClusterAlert.Kind.MESSAGE && currentAlert.key == key) {
             cancelPendingMessageClear()

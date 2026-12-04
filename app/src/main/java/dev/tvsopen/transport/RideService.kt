@@ -184,8 +184,14 @@ class RideService : android.app.Service() {
                     connect(address, model)
                 }
             }
-            ACTION_FIND_MY -> bridge?.setFindMyScooter(true)
-            ACTION_STOP_FIND_MY -> bridge?.setFindMyScooter(false)
+            ACTION_FIND_MY -> {
+                Log.i(TAG, "Find My Vehicle requested (connected=${ble?.state?.value == ConnectionState.CONNECTED})")
+                bridge?.setFindMyScooter(true)
+            }
+            ACTION_STOP_FIND_MY -> {
+                Log.i(TAG, "Find My Vehicle stop requested")
+                bridge?.setFindMyScooter(false)
+            }
             ACTION_START_NAV -> { diagnosticJob?.cancel(); bridge?.startNavigation() }
             ACTION_CLUSTER_TEST -> startClusterTest(intent.getStringExtra(EXTRA_TEST))
             ACTION_CLEAR_CLUSTER_TEST -> diagnosticJob?.cancel()
@@ -259,6 +265,7 @@ class RideService : android.app.Service() {
 
         enterForeground()
         ble?.let { old ->
+            old.retire()
             scope.launch(NonCancellable) {
                 runCatching { old.disconnect() }
             }
@@ -335,7 +342,7 @@ class RideService : android.app.Service() {
             }
             launch {
                 transport.frames.collect { frame ->
-                    if (frame.direction != BleFrame.Direction.INBOUND) return@collect
+                    if (ble !== transport || tearingDown || frame.direction != BleFrame.Direction.INBOUND) return@collect
                     val response = driver.buildChallengeResponse(frame.bytes)
                     if (response != null) {
                         Log.i(TAG, "answering cluster challenge")
@@ -719,8 +726,9 @@ class RideService : android.app.Service() {
             Log.i(TAG, "cluster test blocked: $reason")
             return
         }
-        val frames = ClusterDisplayTest.frames(test, activeDriver)
-        if (frames.isEmpty()) {
+        val rounds = ClusterDisplayTest.rounds(test, activeDriver)
+        val totalFrames = rounds.sumOf { it.size }
+        if (rounds.isEmpty() || rounds.any { it.isEmpty() }) {
             Session.setClusterTestStatus("Blocked: no supported frames")
             return
         }
@@ -729,7 +737,7 @@ class RideService : android.app.Service() {
             var accepted = 0
             var completed = false
             try {
-                repeat(test.repeats) { round ->
+                for ((round, frames) in rounds.withIndex()) {
                     for ((index, frame) in frames.withIndex()) {
                         if (!testAllowed(transport)) return@launch
                         val ok = transport.write(frame)
@@ -738,7 +746,12 @@ class RideService : android.app.Service() {
                         Log.i(TAG, "cluster test ${test.name} repeat=${round + 1} frame=${index + 1} header=${frameHeader(frame)} sub=$sub bytes=${frame.size} accepted=$ok")
                         if (!ok) return@launch
                     }
-                    if (round < test.repeats - 1) delay(1_500L)
+                    if (round < rounds.lastIndex) {
+                        repeat(test.intervalMs / 250) {
+                            delay(250L)
+                            if (!testAllowed(transport)) return@launch
+                        }
+                    }
                 }
                 // Keep the usual connection keepalive running. Stop testing if
                 // the scooter moves, data becomes stale, a call or nav starts.
@@ -760,7 +773,7 @@ class RideService : android.app.Service() {
                         }
                     }
                     Session.setClusterTestStatus(
-                        "${test.label}: ${if (completed) "finished" else "stopped"}; $accepted/${frames.size * test.repeats} accepted. Check cluster visually."
+                        "${test.label}: ${if (completed) "finished" else "stopped"}; $accepted/$totalFrames accepted. Check cluster visually."
                     )
                     Log.i(TAG, "cluster test ${test.name} finished=$completed accepted=$accepted")
                 }
@@ -1020,6 +1033,7 @@ class RideService : android.app.Service() {
         driver = null
         Session.onConnection(ConnectionState.DISCONNECTED, lastModel, lastAddress)
         val transport = ble
+        transport?.retire()
         ble = null
         if (transport != null) {
             scope.launch(NonCancellable) {

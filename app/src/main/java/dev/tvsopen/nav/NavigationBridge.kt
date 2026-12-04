@@ -51,7 +51,8 @@ class NavigationBridge(
     var textSwapIntervalMs: Long = 3000
     var pingIntervalMs: Long = 2000
 
-    private var findMy = false
+    @Volatile private var findMy = false
+    private var lastFindSubmission: Boolean? = null
     private var scrollTick = 0
     private var lastInstructionKey: String? = null
 
@@ -67,7 +68,13 @@ class NavigationBridge(
         pingJob = scope.launch {
             while (isActive) {
                 val state = dash().copy(findMyScooter = findMy)
-                driver.buildPing(state)?.let { ble.write(it) }
+                driver.buildPing(state)?.let {
+                    val accepted = ble.write(it)
+                    if (lastFindSubmission != state.findMyScooter && (state.findMyScooter || lastFindSubmission != null)) {
+                        dev.tvsopen.log.Log.i(TAG, "Find My Vehicle keepalive flag=${state.findMyScooter} accepted=$accepted")
+                        if (accepted) lastFindSubmission = state.findMyScooter
+                    }
+                }
                 delay(pingIntervalMs)
             }
         }
