@@ -18,8 +18,8 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Latest verified product build | [Android #131](https://github.com/rmpsdroid/tvsride/actions/runs/47320850185), success, 2026-12-04 |
 | Previous verified product build | [Android #129](https://github.com/rmpsdroid/tvsride/actions/runs/47318895149), success, 2026-12-04 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
-| Latest CI / owner-reported field APK | #131 installed; diagnostics Back and Settings scroll accepted; BLE field tests pending |
-| Next gate | #131 regular hardware field tests: auto-connect, locked phone, ignition cycling, range recovery, navigation, Find My Vehicle and notifications |
+| Latest CI / owner-reported field APK | #131 field: Find My Vehicle works, automatic recovery observed, SMS truncated; UI accepted |
+| Next gate | #131 field recovery confirmed; next message dedup and parked width/paging diagnostics; continue BLE refinement |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -135,7 +135,7 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#124](https://github.com/rmpsdroid/tvsride/actions/runs/47281465669) | 2026-12-04 | `e1b8698` upstream navigation liveness/replay + message completion/guard diagnostics | Passed; artifact 15815557319 | Auto-connect/nav recovery observed; SMS truncated; native caller not retested |
 | [#127](https://github.com/rmpsdroid/tvsride/actions/runs/47317086784) | 2026-12-04 | `3125601` GATT readiness/discovery retry and reconnect backoff | Passed; artifact 15831696329 | Installed; UI scroll defect reported, BLE pending |
 | [#129](https://github.com/rmpsdroid/tvsride/actions/runs/47318895149) | 2026-12-04 | `40b581a` separate Settings scroll states and saveable destination | Passed; artifact 15831348990 | Settings scroll fixes confirmed; diagnostics Back defect reported |
-| [#131](https://github.com/rmpsdroid/tvsride/actions/runs/47320850185) | 2026-12-04 | `a959865` diagnostics BackHandler | Passed; artifact 15833786832 | UI accepted; BLE/notification tests pending |
+| [#131](https://github.com/rmpsdroid/tvsride/actions/runs/47320850185) | 2026-12-04 | `a959865` diagnostics BackHandler | Passed; artifact 15833786832 | UI accepted; Find My Vehicle works; auto-recovery observed; SMS truncated |
 
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
@@ -346,6 +346,16 @@ Owner confirms diagnostics Back/UI issue rectified in installed #131. #131 CI pa
 
 Next field gate: automatic connect with app backgrounded and screen locked; parked ignition OFF/ON after 30 s and after 3–5 min; leave/return to scooter and verify presence-triggered recovery; navigation recovery with active route and screen locked, cancel route; test ignition-OFF proximity/Find My Vehicle only if a BLE connection is available; receive a synthetic longer SMS, WhatsApp text and saved-contact SIM call while parked. Record approximate times, actual cluster behavior, connection delay and any manual intervention, export redacted log. Ignition-OFF non-advertising is a hardware capability question, not automatically an app failure. #124 remains last confirmed navigation/auto-connect hardware baseline; #127 transport improvements not yet field verified. No need to repeat #119 synthetic native caller variants or HCI capture. Ownership records and backup deferred.
 
+### 2026-12-04 — #131 hardware field report: Find My Vehicle and BLE recovery
+
+Owner reports Find My Vehicle worked and message text remains limited to a few words. Exact ignition state, find command timing and physical response details are not specified; do not infer ignition-OFF support. Redacted export tvsride-20261204-180930.log contains 55,037 lines. Installed versions explicitly recorded: #127 at line 50555 (16:06:52.473), #129 at 50643 (16:23:05.549), #131 v0.2.9-r131.4e7eb07 at 50725 (16:30:43.193). Earlier sessions excluded from #131 counts. #127/#129/#131 share BLE reliability logic; #131 adds only UI fixes relative to #127.
+
+#131: 35 GATT status=147 records, 29 phase=CONNECTING and 6 phase=CONNECTED; 6 successful ready transitions, all with descriptor status=0; 7 duplicate requests suppressed. No recorded service-discovery retry/setup failure or unready-link dropped write in this interval. Six successful connections at 16:56:23.090, 16:56:46.164, 16:57:17.723, 17:12:46.792, 17:32:56.078, 17:43:17.139. Five recoveries from established-link loss: 7.596, 6.804, 43.776, 2.018, 7.661 seconds. Longest recorded uninterrupted connection 17:12:46.792–17:32:54.060 (20m 7.268s). Final 17:44:12.937 connected-phase drop followed by unsuccessful retries through export; no evidence of ignition/range for each event. Backoff reached 180000ms at #11 (16:40:01.895, line 50819), presence request 16:56:19.834 led to ready 16:56:23.090 (lines 50880–50889); three-minute scheduling also recurred after final drop. No measurable battery-use comparison or controlled disconnect rate claimed. Find My Vehicle is owner-confirmed in tested conditions only; no dedicated find event in redacted log. No #131 mirrored navigation step/end events, so #124 remains navigation field baseline.
+
+Eight SMS-app notification observations (com.mezo), all during established links, eight completed replay sequences with 48/48 local accepted 20-byte writes (5B4C/5B63, two rows x three repeats). Four pairs of posts separated by 680, 511, 390 and 436 ms: 17:01:20, 17:04:31, 17:08:59, 17:35:58; each pair generated two complete replays (lines 51588–51628, 51913–51934, 52425–52457, 53969–54005). Could be notification updates or distinct messages; content omitted, identity unproven. Existing 17-byte payload per row and identical repeated preview are unchanged. No accepted-write evidence of full text rendering. No #131 synthetic test events. RINGING at 16:33:04 and 16:50:55 occurred before a ready connection; no new connected incoming caller display evidence.
+
+Decision: keep #131 hardware baseline, preserve fast recovery and presence trigger. Next focused message candidate: timestamp/content-aware short dedup (retain real new messages and caller enrichment), explicit bounded stationary synthetic text-width/page/dwell diagnostics, keep live riding preview short and avoid guessing new packet types. BLE remains open for extended unavailable-period/presence and old-client ordering refinement; distinguish actual unexpected ready-link losses from ignition OFF/out-of-range. Add privacy-safe Find My request/stop and local submission metadata if needed; no change to find command payload. No new product build from this review.
+
 ## 6. Open issues and priorities
 
 | ID | Priority | Issue / next action | Closure evidence |
@@ -462,4 +472,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from #131 UI acceptance. Regular BLE and notification field tests next; #124 last validated nav recovery. Native caller remains open, SMS truncated, ownership records/backup deferred.**
+**Resume from #131 hardware report: Find My Vehicle works in tested conditions, automatic recovery observed, SMS truncated and paired notification replays; next dedup and stationary display diagnostics. Native caller open; ownership records/backup deferred.**
