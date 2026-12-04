@@ -1,7 +1,7 @@
 # TVSRide — Living engineering and field-test runbook
 
 Last substantive update: 2026-12-04 (IST).
-Maintainer baseline: Android CI build **#127**, source commit `3125601`; latest owner field APK #127 (UI regression), #124 last validated nav recovery.
+Maintainer baseline: Android CI build **#129**, source commit `40b581a`; latest owner field APK #129 (Settings scroll acceptance), #124 last validated nav recovery.
 Product initiative: **TVSRide 2.0**; Android package `dev.tvsopen`; app version base `0.2.9` (the 2.0 name describes the UX initiative, not the APK version number).
 
 This is the handover and operational source of truth for the fork. Read it before starting any new TVSRide work, even in a new chat or development session. Update it whenever a new product build is available or hardware evidence changes. Detailed protocol, design and development references remain authoritative for their respective areas.
@@ -15,11 +15,11 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Reliability branch | `feat/call-reconnect-ride-fixes` — [PR #1](https://github.com/rmpsdroid/tvsride/pull/1), open draft |
 | Upstream feature port | [PR #2](https://github.com/rmpsdroid/tvsride/pull/2), merged into reliability branch |
 | Active UX and field-fix branch | `design/tvsride-2.0-ux-foundation` — [PR #3](https://github.com/rmpsdroid/tvsride/pull/3), open, stacked on PR #1 |
-| Latest verified product build | [Android #127](https://github.com/rmpsdroid/tvsride/actions/runs/47317086784), success, 2026-12-04 |
-| Previous verified product build | [Android #124](https://github.com/rmpsdroid/tvsride/actions/runs/47281465669), success, 2026-12-04 |
+| Latest verified product build | [Android #129](https://github.com/rmpsdroid/tvsride/actions/runs/47318895149), success, 2026-12-04 |
+| Previous verified product build | [Android #127](https://github.com/rmpsdroid/tvsride/actions/runs/47317086784), success, 2026-12-04 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
-| Latest CI / owner-reported field APK | #127 installed; Settings scroll-state defect confirmed by video; BLE tests pending |
-| Next gate | #129 Settings scroll-state correction: verify CI before install; continue #127 BLE tests on same transport |
+| Latest CI / owner-reported field APK | #129 Settings scroll fixes confirmed; diagnostics system Back exits app; BLE tests pending |
+| Next gate | #131 diagnostics Back: verify CI before install; continue #127 BLE tests on same transport |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -134,11 +134,12 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#119](https://github.com/rmpsdroid/tvsride/actions/runs/46635357811) | 2026-12-01 | `8a40317` test driver and lifecycle regression corrections; diagnostic job ownership | Passed; artifact 15481701198 | Native display 0/7; 54/54 synthetic writes accepted; SMS inconsistent; video review pending |
 | [#124](https://github.com/rmpsdroid/tvsride/actions/runs/47281465669) | 2026-12-04 | `e1b8698` upstream navigation liveness/replay + message completion/guard diagnostics | Passed; artifact 15815557319 | Auto-connect/nav recovery observed; SMS truncated; native caller not retested |
 | [#127](https://github.com/rmpsdroid/tvsride/actions/runs/47317086784) | 2026-12-04 | `3125601` GATT readiness/discovery retry and reconnect backoff | Passed; artifact 15831696329 | Installed; UI scroll defect reported, BLE pending |
-| [#129](https://github.com/rmpsdroid/tvsride/actions/runs/47318895149) | 2026-12-04 | `40b581a` separate Settings scroll states and saveable destination | In progress | Pending |
+| [#129](https://github.com/rmpsdroid/tvsride/actions/runs/47318895149) | 2026-12-04 | `40b581a` separate Settings scroll states and saveable destination | Passed; artifact 15831348990 | Settings scroll fixes confirmed; diagnostics Back defect reported |
+| [#131](https://github.com/rmpsdroid/tvsride/actions/runs/47320850185) | 2026-12-04 | `a959865` diagnostics BackHandler | In progress | Pending |
 
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
-**Current artifact:** #127 → Artifacts → `app-debug`; ZIP digest `sha256:4ece88129b49a4b9d293eacccf43be60285f8c99958ab4da1945326eab7c5be5`; expires 2027-03-04T10:33:46Z.
+**Current artifact:** #129 → Artifacts → `app-debug`; ZIP digest `sha256:0f4e4adc0d8ba8ccc0f88874c419568e8c70845e787938c01514e06ef112e355`; expires 2027-03-04T10:45:30Z.
 
 ## 5. Field evidence — Jupiter 110
 
@@ -331,9 +332,13 @@ Test after successful CI: install #127 over #124; parked scooter, ignition off f
 
 Owner screen recording (37.6 seconds) from installed #127 shows Settings category list scrolled below Ride preferences; short category pages can clamp the shared offset, causing return to top; Advanced & diagnostics opens partway down (observed around 25.6 s and 29.5 s), requiring scrolling up to Cluster Testing/header (27.6 s and 31.5 s). Owner reports same issue when opening Appearance and returning. Source confirms MoreScreen used one LazyColumn with implicit shared state for list and detail. No new Bluetooth hardware test evidence from this recording.
 
-Product commit [40b581a](https://github.com/rmpsdroid/tvsride/commit/40b581a24158c4a586723f5e20654683a8b7b50c), [Android #129](https://github.com/rmpsdroid/tvsride/actions/runs/47318895149): In progress; APK not verified. MoreScreen now keeps a separate saveable LazyListState for category list and keyed detail state (new detail visits start at top; same active detail may restore on recreation). MainActivity uses a settings SaveableStateHolder so temporary navigation to logs/scanner or another tab preserves settings destination/offset. No BLE, permission, notification, wire format or preference changes. No device Compose test run; verify behavior manually. CI #127 passed; artifact 15831696329, digest sha256:4ece88129b49a4b9d293eacccf43be60285f8c99958ab4da1945326eab7c5be5; installed #127 UI confirmed by owner, BLE reliability field test pending. #128 was documentation only.
+Product commit [40b581a](https://github.com/rmpsdroid/tvsride/commit/40b581a24158c4a586723f5e20654683a8b7b50c), [Android #129](https://github.com/rmpsdroid/tvsride/actions/runs/47318895149): Passed; artifact 15831348990. MoreScreen now keeps a separate saveable LazyListState for category list and keyed detail state (new detail visits start at top; same active detail may restore on recreation). MainActivity uses a settings SaveableStateHolder so temporary navigation to logs/scanner or another tab preserves settings destination/offset. No BLE, permission, notification, wire format or preference changes. No device Compose test run; verify behavior manually. CI #127 passed; artifact 15831696329, digest sha256:4ece88129b49a4b9d293eacccf43be60285f8c99958ab4da1945326eab7c5be5; installed #127 UI confirmed by owner, BLE reliability field test pending. #128 was documentation only.
 
 Acceptance: install successful #129 over #127; no scooter needed for UI test. Scroll Settings below Ride preferences, open Appearance and Data & privacy, return using header arrow and system Back, verify previous list offset. Open Advanced & diagnostics, confirm heading and Cluster Testing visible from top. Scroll to bottom, back, reopen Advanced, confirm starts at top. Enter Open diagnostics and return, confirm same Advanced destination/offset; switch tabs and back, confirm Settings state retained. Test search and theme change if desired. Continue parked #127 BLE tests using #129 because transport unchanged. Do not mark fixed until owner confirms.
+
+### 2026-12-04 — #129 Settings acceptance and #131 diagnostics Back fix
+
+Owner confirms all previous Settings scroll-state issues rectified on #129. New report: Settings → Advanced & diagnostics → Open diagnostics, system edge Back gesture exits app to Android home rather than returning to Advanced; header arrow works, other Settings Back gestures work. Source inspection confirms LogScreen only wired header IconButton to onBack, missing Compose BackHandler. Product commit [a959865](https://github.com/rmpsdroid/tvsride/commit/a9598653b0b120eb69e1f963892ac6a9ce754bc3) adds BackHandler(enabled = onBack != null) invoking the same callback. No manifest changes, no other UI, BLE, permissions or protocol changes. [Android #131](https://github.com/rmpsdroid/tvsride/actions/runs/47320850185): In progress; artifact not verified. System Back destination fix does not assert custom predictive animation. Test both left/right edge completed gestures, cancelled gesture, header arrow, then Back to category list, verify scroll restoration. No scooter required. #129 CI passed, artifact 15831348990; BLE field verification still pending, #124 last validated nav recovery.
 
 ## 6. Open issues and priorities
 
@@ -451,4 +456,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from #129 Settings scroll fix candidate; #127 CI passed, owner reports UI bug, BLE field verification pending. Preserve #124 nav recovery; SMS and native caller remain open.**
+**Resume from #131 diagnostics Back fix; #129 scroll fixes accepted. BLE field verification pending; preserve #124 navigation recovery. SMS and native caller remain open.**
