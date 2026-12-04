@@ -22,6 +22,7 @@ import android.content.pm.PackageManager
 
 import android.Manifest
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -80,6 +81,10 @@ fun LogScreen(
     hasBluetoothPermission: Boolean = false,
     hasNotificationAccess: Boolean = false,
 ) {
+
+    // Route the system Back gesture to the same destination as the header arrow.
+    // When hosted without a back callback, let the parent handle Back normally.
+    BackHandler(enabled = onBack != null) { onBack?.invoke() }
 
     val ctx = LocalContext.current
     val records by Log.records.collectAsStateWithLifecycle()
