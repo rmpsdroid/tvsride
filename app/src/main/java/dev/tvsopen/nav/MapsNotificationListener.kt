@@ -3,6 +3,8 @@ package dev.tvsopen.nav
 import android.app.Notification
 import android.app.Person
 import android.content.ComponentName
+import android.content.Context
+import androidx.core.app.NotificationManagerCompat
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
@@ -62,7 +64,7 @@ class MapsNotificationListener : NotificationListenerService() {
     @Volatile
     private var activeNavKey: String? = null
     private var activeNavPackage: String? = null
-    private var listenerBound = false
+    @Volatile private var listenerBound = false
     private var replayingNavigation = false
     private var lastNavStepAt = 0L
 
@@ -472,6 +474,7 @@ class MapsNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         listenerBound = true
+        rebindGate.onConnected()
         replayNavigation()
         Log.i(TAG, "listener connected; allowed: ${allowedPackages().joinToString()}")
     }
@@ -480,9 +483,7 @@ class MapsNotificationListener : NotificationListenerService() {
         super.onListenerDisconnected()
         listenerBound = false
         Log.w(TAG, "listener disconnected — navigation mirroring unavailable")
-        runCatching {
-            requestRebind(ComponentName(this, MapsNotificationListener::class.java))
-        }.onFailure { Log.w(TAG, "rebind request failed: ${it.message}") }
+        requestReaderRecovery(this)
     }
 
     override fun onDestroy() {
@@ -494,6 +495,17 @@ class MapsNotificationListener : NotificationListenerService() {
 
     companion object {
         @Volatile private var instance: MapsNotificationListener? = null
+        private val rebindGate = NotificationRebindGate()
+
+        fun requestReaderRecovery(context: Context) {
+            val granted = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+            if (!rebindGate.shouldRequest(granted, instance?.listenerBound == true,
+                    android.os.SystemClock.elapsedRealtime())) return
+            runCatching {
+                requestRebind(ComponentName(context, MapsNotificationListener::class.java))
+            }.onSuccess { Log.i(TAG, "notification reader rebind requested") }
+                .onFailure { Log.w(TAG, "notification reader rebind request failed") }
+        }
         fun replayActiveOnConnect() {
             val listener = instance ?: return
             listener.handler.post { if (instance === listener) listener.replayNavigation() }

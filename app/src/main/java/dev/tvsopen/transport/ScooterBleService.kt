@@ -23,14 +23,17 @@ import dev.tvsopen.log.Log
 import dev.tvsopen.protocol.Gatt
 import dev.tvsopen.protocol.GattConfig
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -70,6 +73,8 @@ class ScooterBleService(private val context: Context) {
     private var gatt: BluetoothGatt? = null
     @Volatile private var writeChar: BluetoothGattCharacteristic? = null
     @Volatile private var retired = false
+    private data class PendingWrite(val client: BluetoothGatt, val characteristic: UUID, val result: CompletableDeferred<Int>)
+    @Volatile private var pendingWrite: PendingWrite? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -185,6 +190,7 @@ class ScooterBleService(private val context: Context) {
     @Synchronized
     fun retire() {
         retired = true
+        pendingWrite?.result?.complete(-1)
         mainHandler.removeCallbacksAndMessages(null)
     }
 
@@ -214,6 +220,7 @@ class ScooterBleService(private val context: Context) {
                 .onFailure { Log.w(TAG, "gatt close: ${it.message}") }
             return
         }
+        pendingWrite?.takeIf { it.client === g }?.result?.complete(-1)
         writeChar = null
         mainHandler.removeCallbacksAndMessages(null)
         activeScanner?.let { scanner ->
@@ -262,32 +269,68 @@ class ScooterBleService(private val context: Context) {
             return@withLock false
         }
 
-        val ok = suspendCancellableCoroutine<Boolean> { cont ->
-            val result = try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    g.writeCharacteristic(
-                        ch, bytes, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
-                    ) == BluetoothGatt.GATT_SUCCESS
-                } else {
-                    @Suppress("DEPRECATION")
-                    ch.value = bytes
-                    @Suppress("DEPRECATION")
-                    ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                    @Suppress("DEPRECATION")
-                    g.writeCharacteristic(ch)
+        val mode = GattWritePolicy.mode(ch.properties) ?: return@withLock false
+        val type = when (mode) {
+            GattWriteMode.RESPONSE -> BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            GattWriteMode.NO_RESPONSE -> BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        }
+        // Keep a submitted response write serialized even if its caller (e.g.
+        // navigation) is cancelled. A timed-out response cannot be correlated
+        // with a later operation on the same characteristic: retire the link.
+        withContext(NonCancellable) {
+            val pending = if (mode == GattWriteMode.RESPONSE)
+                PendingWrite(g, ch.uuid, CompletableDeferred()) else null
+            val accepted = synchronized(this@ScooterBleService) {
+                if (retired || gatt !== g || writeChar !== ch ||
+                    _state.value != ConnectionState.CONNECTED) return@synchronized false
+                pendingWrite = pending
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        g.writeCharacteristic(ch, bytes, type) == BluetoothGatt.GATT_SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        ch.value = bytes
+                        @Suppress("DEPRECATION")
+                        ch.writeType = type
+                        @Suppress("DEPRECATION")
+                        g.writeCharacteristic(ch)
+                    }
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "write refused (permission)")
+                    false
+                } catch (e: IllegalStateException) {
+                    Log.w(TAG, "write refused (adapter state)")
+                    false
                 }
-            } catch (e: SecurityException) {
-                Log.e(TAG, "write refused: ${e.message}")
-                false
             }
-            cont.resumeWith(Result.success(result))
+            try {
+                if (!accepted) {
+                    Log.w(TAG, "GATT write submission refused (mode=$mode)")
+                    return@withContext false
+                }
+                val status = if (pending == null) BluetoothGatt.GATT_SUCCESS
+                    else withTimeoutOrNull(RESPONSE_TIMEOUT_MS) { pending.result.await() }
+                if (status == null) {
+                    Log.w(TAG, "GATT response timeout; closing ambiguous link")
+                    // Do not retry a possibly delivered packet on this client.
+                    failSetup(g, "write response timeout")
+                    return@withContext false
+                }
+                val ok = status == BluetoothGatt.GATT_SUCCESS && !retired && g === gatt &&
+                    _state.value == ConnectionState.CONNECTED
+                if (pending != null && status != BluetoothGatt.GATT_SUCCESS) {
+                    Log.w(TAG, "GATT write response status=$status")
+                }
+                if (ok) {
+                    dropWarned = false
+                    emit(BleFrame(BleFrame.Direction.OUTBOUND, bytes, System.currentTimeMillis()))
+                }
+                ok
+            } finally {
+                if (pendingWrite === pending) pendingWrite = null
+                lastWriteFinishedAt = SystemClock.elapsedRealtime()
+            }
         }
-        lastWriteFinishedAt = SystemClock.elapsedRealtime()
-        if (ok) {
-            dropWarned = false
-            emit(BleFrame(BleFrame.Direction.OUTBOUND, bytes, System.currentTimeMillis()))
-        }
-        ok
     }
 
     private fun emit(frame: BleFrame) {
@@ -357,7 +400,13 @@ class ScooterBleService(private val context: Context) {
                 failSetup(g, "write characteristic missing")
                 return
             }
+            val mode = GattWritePolicy.mode(ch.properties)
+            if (mode == null) {
+                failSetup(g, "write characteristic has no supported write mode")
+                return
+            }
             writeChar = ch
+            Log.i(TAG, "GATT write mode=$mode (transport status is not display acknowledgement)")
             Log.i(
                 TAG,
                 "service ready (${svc.uuid}), write char props=0x${ch.properties.toString(16)}",
@@ -384,6 +433,12 @@ class ScooterBleService(private val context: Context) {
             @Suppress("DEPRECATION")
             val v = characteristic.value ?: return
             emit(BleFrame(BleFrame.Direction.INBOUND, v, System.currentTimeMillis()))
+        }
+
+        override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            if (retired || g !== gatt) return
+            pendingWrite?.takeIf { it.client === g && it.characteristic == characteristic.uuid }
+                ?.result?.complete(status)
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
@@ -568,6 +623,7 @@ class ScooterBleService(private val context: Context) {
         private const val DISCOVERY_FALLBACK_MS = 2500L
         private const val DISCOVERY_RETRY_MS = 750L
         private const val WRITE_READY_WAIT_MS = 2_000L
+        private const val RESPONSE_TIMEOUT_MS = 2_000L
         private const val INTER_WRITE_DELAY_MS = 120L
         private const val PRE_CONNECT_SCAN_MS = 1200L
 

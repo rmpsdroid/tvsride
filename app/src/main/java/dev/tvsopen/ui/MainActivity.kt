@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tvsopen.Nucleus
 import dev.tvsopen.log.Log
+import dev.tvsopen.nav.MapsNotificationListener
 import dev.tvsopen.prefs.RidePrefs
 import dev.tvsopen.protocol.VehicleModel
 import dev.tvsopen.session.Session
@@ -425,6 +426,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         notificationAccess = hasNotificationAccess()
+        MapsNotificationListener.requestReaderRecovery(this)
         autoConnectState = RidePrefs.load(this).autoConnect
         if (isFirstRun && hasBlePermission()) {
             if (!autoConnectTried) {
