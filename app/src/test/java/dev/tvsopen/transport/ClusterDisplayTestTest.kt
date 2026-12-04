@@ -30,4 +30,22 @@ class ClusterDisplayTestTest {
         assertFalse(pages[1][1].contentEquals(pages[2][1]))
         assertEquals(3000, ClusterDisplayTest.TEXT_PAGES.intervalMs)
     }
+
+    @Test fun singleRowTestsNeverWriteOrClearOtherRow() {
+        val cases = listOf(
+            Triple(ClusterDisplayTest.ROW1_ONCE, 0x4C, 1),
+            Triple(ClusterDisplayTest.ROW2_ONCE, 0x63, 1),
+            Triple(ClusterDisplayTest.ROW1_REFRESH, 0x4C, 4),
+            Triple(ClusterDisplayTest.ROW2_REFRESH, 0x63, 4),
+        )
+        for ((test, id, count) in cases) {
+            val rounds = ClusterDisplayTest.rounds(test, driver)
+            assertEquals(count, rounds.size)
+            assertTrue(rounds.all { it.size == 1 && (it.single()[1].toInt() and 255) == id })
+            val clear = ClusterDisplayTest.clearFrames(test, driver)
+            assertEquals(1, clear.size)
+            assertEquals(id, clear.single()[1].toInt() and 255)
+            assertEquals(10000, (count - 1) * test.intervalMs + test.observationMs)
+        }
+    }
 }

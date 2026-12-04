@@ -1211,7 +1211,18 @@ private fun ClusterTestCard(connection: dev.tvsopen.session.ConnectionState1, na
                     Text("I confirm the scooter is parked")
                 }
             }
-            ClusterDisplayTest.values().forEach { test ->
+            Text("Single-row display tests", style = MaterialTheme.typography.titleSmall)
+            Text("Observe TOP or BOTTOM for about ten seconds, then check that the same row clears.", style = MaterialTheme.typography.bodySmall)
+            ClusterDisplayTest.values().filter { it.isSingleRow }.forEach { test ->
+                OutlinedButton(
+                    onClick = { request(RideService.ACTION_CLUSTER_TEST, test) },
+                    enabled = confirmed && connected && !navMirroring && telemetry.speedKmh == 0 &&
+                        !status.startsWith("Running:"),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(test.label) }
+            }
+            Text("Earlier diagnostic tests", style = MaterialTheme.typography.titleSmall)
+            ClusterDisplayTest.values().filterNot { it.isSingleRow }.forEach { test ->
                 OutlinedButton(
                     onClick = { request(RideService.ACTION_CLUSTER_TEST, test) },
                     enabled = confirmed && connected && !navMirroring && telemetry.speedKmh == 0 &&

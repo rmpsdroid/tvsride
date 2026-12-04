@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,8 @@ class RideService : android.app.Service() {
     private var bridge: NavigationBridge? = null
     @Volatile private var ble: ScooterBleService? = null
     private var linkJob: Job? = null
+    private var transportCloseJob: Job? = null
+    private var transportStart: CompletableDeferred<Boolean>? = null
     private var lastModel: VehicleModel = VehicleModel.NTORQ
     private var lastAddress: String? = null
     private var driver: ProtocolDriver? = null
@@ -237,7 +240,7 @@ class RideService : android.app.Service() {
 
     @Synchronized
     fun connect(address: String, model: VehicleModel, fromReconnect: Boolean = false): Boolean {
-        val currentState = ble?.state?.value
+        val currentState = effectiveConnectionState()
         if (RideConnectionPolicy.isDuplicateActiveConnection(
                 currentAddress = lastAddress,
                 currentModel = lastModel,
@@ -251,6 +254,7 @@ class RideService : android.app.Service() {
         }
 
         diagnosticJob?.cancel()
+        transportStart?.cancel()
         linkJob?.cancel()
         linkJob = null
         if (!fromReconnect) {
@@ -266,8 +270,13 @@ class RideService : android.app.Service() {
         enterForeground()
         ble?.let { old ->
             old.retire()
-            scope.launch(NonCancellable) {
+            // Chain physical closes across rapid selections. The replacement
+            // transport may exist in memory, but must not open GATT yet.
+            val priorClose = transportCloseJob
+            transportCloseJob = scope.launch(NonCancellable) {
+                priorClose?.join()
                 runCatching { old.disconnect() }
+                    .onFailure { Log.w(TAG, "previous transport close failed: ${it.message}") }
             }
         }
         ble = null
@@ -291,13 +300,22 @@ class RideService : android.app.Service() {
         Log.i(TAG, "connecting to ${model.displayName} at $address")
         notify("Connecting to ${model.displayName}…")
 
-        val started = try {
-            transport.connect(address)
-        } catch (e: SecurityException) {
-            Log.e(TAG, "connect refused (permission?): ${e.message}")
-            false
-        }
-        if (!started) {
+        val previousClose = transportCloseJob
+        val startGate = CompletableDeferred<Boolean>()
+        transportStart = startGate
+        linkJob = scope.launch {
+            previousClose?.join()
+            val started = synchronized(this@RideService) {
+                if (ble !== transport || tearingDown) return@launch
+                try {
+                    transport.connect(address)
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "connect refused (permission?): ${e.message}")
+                    false
+                }
+            }
+            startGate.complete(started)
+            if (!started) {
             val alreadyUp = Session.connection.value.state == ConnectionState.CONNECTED
             val reason = when {
                 transport.adapter == null -> "no Bluetooth adapter"
@@ -307,16 +325,16 @@ class RideService : android.app.Service() {
             Log.w(TAG, "connect not started: $reason")
             notify("Waiting for scooter ($reason)…")
             Session.onConnection(ConnectionState.DISCONNECTED, model, address)
-            if (!alreadyUp && transport.adapter != null) {
-                scope.launch {
-                    runCatching { transport.disconnect() }
-                    scheduleReconnect(address, model, transport)
+                runCatching { transport.disconnect() }
+                synchronized(this@RideService) {
+                    if (ble === transport && !tearingDown && transport.adapter != null) {
+                        scheduleReconnect(address, model, transport)
+                    }
                 }
+                return@launch
             }
-            return false
-        }
 
-        linkJob = scope.launch {
+            // Link state collection begins only after the old client closed.
             launch {
                 delay(CONNECT_ATTEMPT_TIMEOUT_MS)
                 if (transport.state.value == ConnectionState.CONNECTING ||
@@ -755,7 +773,7 @@ class RideService : android.app.Service() {
                 }
                 // Keep the usual connection keepalive running. Stop testing if
                 // the scooter moves, data becomes stale, a call or nav starts.
-                repeat(20) {
+                repeat(test.observationMs / 250) {
                     delay(250L)
                     if (!testAllowed(transport)) return@launch
                 }
@@ -934,10 +952,18 @@ class RideService : android.app.Service() {
         }
     }
 
+    private fun effectiveConnectionState(): ConnectionState? {
+        val transport = ble ?: return null
+        return if (transport.state.value == ConnectionState.DISCONNECTED &&
+            transportStart?.isCompleted == false && linkJob?.isActive == true &&
+            Session.connection.value.state == ConnectionState.CONNECTING
+        ) ConnectionState.CONNECTING else transport.state.value
+    }
+
     @Synchronized
     private fun scheduleReconnect(address: String, model: VehicleModel, expectedTransport: ScooterBleService? = ble) {
         if (tearingDown || ble !== expectedTransport) return
-        val currentState = ble?.state?.value
+        val currentState = effectiveConnectionState()
         if (currentState == ConnectionState.CONNECTED ||
             currentState == ConnectionState.CONNECTING ||
             currentState == ConnectionState.SCANNING
@@ -968,7 +994,7 @@ class RideService : android.app.Service() {
                 delay(wait)
                 val transport = synchronized(this@RideService) {
                     if (tearingDown || reconnectJob !== owner) return@launch
-                    val active = ble?.state?.value
+                    val active = effectiveConnectionState()
                     if (active == ConnectionState.CONNECTED ||
                         active == ConnectionState.CONNECTING ||
                         active == ConnectionState.SCANNING
@@ -978,16 +1004,19 @@ class RideService : android.app.Service() {
                         retryAgain = true
                         return@launch
                     }
-                    ble
+                    ble to transportStart
                 }
-                val terminal = if (transport == null) null else withTimeoutOrNull(CONNECT_ATTEMPT_TIMEOUT_MS) {
-                    transport.state.first {
+                val terminal = withTimeoutOrNull(CONNECT_ATTEMPT_TIMEOUT_MS) {
+                    val (client, gate) = transport
+                    if (client == null || gate == null || !gate.await()) return@withTimeoutOrNull ConnectionState.DISCONNECTED
+                    client.state.first {
                         it == ConnectionState.CONNECTED || it == ConnectionState.DISCONNECTED
                     }
                 }
                 if (terminal != ConnectionState.CONNECTED) {
                     Log.w(TAG, "reconnect attempt #${attempt + 1} timed out or disconnected")
-                    runCatching { transport?.disconnect() }
+                    transport.first?.retire()
+                    runCatching { transport.first?.disconnect() }
                     retryAgain = true
                 } else {
                     Log.i(TAG, "reconnect attempt #${attempt + 1} connected")
@@ -1013,6 +1042,8 @@ class RideService : android.app.Service() {
     @Synchronized
     private fun teardown() {
         tearingDown = true
+        transportStart?.cancel()
+        transportStart = null
         diagnosticJob?.cancel()
         reconnectJob?.cancel()
         reconnectJob = null
@@ -1036,7 +1067,9 @@ class RideService : android.app.Service() {
         transport?.retire()
         ble = null
         if (transport != null) {
-            scope.launch(NonCancellable) {
+            val priorClose = transportCloseJob
+            transportCloseJob = scope.launch(NonCancellable) {
+                priorClose?.join()
                 runCatching { transport.disconnect() }
                     .onFailure { Log.w(TAG, "disconnect failed: ${it.message}") }
             }

@@ -190,7 +190,8 @@ class ScooterBleService(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     suspend fun disconnect() {
-        mainHandler.removeCallbacksAndMessages(null)
+        // This transport is single-use; cancel any delayed GATT open first.
+        retire()
         val scan = activeScanner
         val callback = activeScanCallback
         if (scan != null && callback != null) {
@@ -416,7 +417,7 @@ class ScooterBleService(private val context: Context) {
         val next = synchronized(cccdLock) {
             if (cccdQueue.isNotEmpty()) cccdQueue.removeFirst() else null
         } ?: run {
-            if (g === gatt && writeChar != null) {
+            if (!retired && g === gatt && writeChar != null) {
                 dropWarned = false
                 _state.value = ConnectionState.CONNECTED
                 Log.i(TAG, "GATT ready: service, write characteristic and notifications configured")
@@ -479,7 +480,7 @@ class ScooterBleService(private val context: Context) {
         discoveryRetryPending = true
         Log.w(TAG, "service discovery retry scheduled ($reason)")
         mainHandler.postDelayed({
-            if (g === gatt && _state.value == ConnectionState.CONNECTING) {
+            if (!retired && g === gatt && _state.value == ConnectionState.CONNECTING) {
                 discoveryRetryPending = false
                 startDiscovery(g)
             }
