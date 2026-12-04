@@ -19,7 +19,7 @@ This is the handover and operational source of truth for the fork. Read it befor
 | Previous verified product build | [Android #129](https://github.com/rmpsdroid/tvsride/actions/runs/47318895149), success, 2026-12-04 |
 | Primary field-test target | TVS Jupiter 110; observed cluster firmware `0x9` |
 | Latest CI / owner-reported field APK | #131 field: Find My Vehicle works, automatic recovery observed, SMS truncated; UI accepted |
-| Next gate | #131 field recovery confirmed; next message dedup and parked width/paging diagnostics; continue BLE refinement |
+| Next gate | #135 client ownership/message repost/parked text diagnostics: verify CI before installation; retain #131 baseline |
 | Release status | Development APK; no new tagged release or merge implied |
 
 **Do not restart the project, switch to an unrelated upstream fork, or merge the stacked PRs without the maintainer's decision.** Check current PR heads and Actions before making changes; this snapshot can age.
@@ -136,6 +136,7 @@ Record product builds using the Actions run number, source/head SHA, CI outcome,
 | [#127](https://github.com/rmpsdroid/tvsride/actions/runs/47317086784) | 2026-12-04 | `3125601` GATT readiness/discovery retry and reconnect backoff | Passed; artifact 15831696329 | Installed; UI scroll defect reported, BLE pending |
 | [#129](https://github.com/rmpsdroid/tvsride/actions/runs/47318895149) | 2026-12-04 | `40b581a` separate Settings scroll states and saveable destination | Passed; artifact 15831348990 | Settings scroll fixes confirmed; diagnostics Back defect reported |
 | [#131](https://github.com/rmpsdroid/tvsride/actions/runs/47320850185) | 2026-12-04 | `a959865` diagnostics BackHandler | Passed; artifact 15833786832 | UI accepted; Find My Vehicle works; auto-recovery observed; SMS truncated |
+| [#135](https://github.com/rmpsdroid/tvsride/actions/runs/47345616088) | 2026-12-04 | `66a1407` retire old transport, filtered scan, dedup, width/pages and find logging | In progress | Pending |
 
 Intermediate run numbers #75–103 and earlier historical runs have not been individually reconstructed. Do not infer that they all passed, or that every one was a rider-facing build. The complete CI history remains in [Android Actions](https://github.com/rmpsdroid/tvsride/actions/workflows/android.yml).
 
@@ -356,6 +357,16 @@ Eight SMS-app notification observations (com.mezo), all during established links
 
 Decision: keep #131 hardware baseline, preserve fast recovery and presence trigger. Next focused message candidate: timestamp/content-aware short dedup (retain real new messages and caller enrichment), explicit bounded stationary synthetic text-width/page/dwell diagnostics, keep live riding preview short and avoid guessing new packet types. BLE remains open for extended unavailable-period/presence and old-client ordering refinement; distinguish actual unexpected ready-link losses from ignition OFF/out-of-range. Add privacy-safe Find My request/stop and local submission metadata if needed; no change to find command payload. No new product build from this review.
 
+### 2026-12-04 — #135 BLE client ownership, SMS repost suppression and text diagnostics
+
+Product commit [66a1407](https://github.com/rmpsdroid/tvsride/commit/66a1407066e7fa2d1de59cfabc5d7e7157617723); [Android #135](https://github.com/rmpsdroid/tvsride/actions/runs/47345616088): In progress; APK not verified. Preserves #131 hardware/UI baseline, #127 readiness/backoff and #124 navigation recovery. Before replacing or tearing down a transport, retire it synchronously, reject subsequent delayed GATT opens, stale writes and callbacks, and ignore inbound frames from superseded transport. Use address-filtered pre-connect scan, retain direct-GATT fallback and previous timings. Physical old-client close remains asynchronous; no claim that all controller-level overlaps or status-147 failures are fixed. Find My Vehicle request/stop and first changed keepalive flag local acceptance logged, without changing packet contents or semantics. 
+
+MessageRepostPolicy keeps a bounded 32-entry in-memory cache (expires on subsequent observations). Same notification key, sender, body, count, message timestamp and mirror-text setting: suppress matching repost within 5 s for known MessagingStyle timestamp or 1 s without it; preserve different keys, body, count, timestamp and settings, clear on notification removal. Blank body never deduplicated. Without a stable timestamp, genuinely identical rapid same-key messages may be suppressed; assess against owner field logs. No private content logged by this policy. Live message preview and replay frame format unchanged. Added JVM tests for short-window/changed identity/removal and diagnostic rounds.
+
+New Cluster Testing buttons: Text width — count visible characters (row 0: 12345678901234567; row 1: ABCDEFGHIJKLMNOPQ); Text pages — 3 short previews (PAGE 1/3 PLEASE, PAGE 2/3 COLLECT, PAGE 3/3 VEHICLE), 3 seconds between page submissions, final 5-second observation, same clear frames. Existing zero-speed/fresh telemetry, no navigation, idle SIM, no alert/link guards retained, checked every 250 ms between rounds; no live long-message paging. Physical width, dwell, page visibility and clear remain unverified. Native caller remains unresolved. No permission/signing/vehicle control changes.
+
+Acceptance after successful CI: install #135 over #131. Park, official app disabled, ignition on. Verify auto-connect with screen locked; ignition OFF/ON and return after brief out-of-range period, record approximate timing; confirm current navigation recovers while parked. Test Find My Vehicle under same conditions that worked previously, record whether ignition was on/off. Turn off navigation mirroring, stop active route, dismiss alerts. Run the two new synthetic tests only, record visible characters in both rows, pages seen, dwell/clear, blocked reason if any. Send one SMS then a distinct SMS, observe display/repeats and export redacted log. No need to repeat failed native caller variants. Keep #131 fallback. No measured battery savings or hardware reliability claims from CI.
+
 ## 6. Open issues and priorities
 
 | ID | Priority | Issue / next action | Closure evidence |
@@ -472,4 +483,4 @@ Next action / acceptance criteria:
 
 Some inherited documentation still describes the old four-tab interface, earlier signing practices or different permission checks. For current implementation, prefer the active source, actual CI workflow and this dated checkpoint over stale inherited prose. The original chat history and intermediate builds were not exhaustively recoverable for this initial edition; the verified PRs, commits, screenshots and available redacted log form the evidence base. Do not fill historical gaps with guesses.
 
-**Resume from #131 hardware report: Find My Vehicle works in tested conditions, automatic recovery observed, SMS truncated and paired notification replays; next dedup and stationary display diagnostics. Native caller open; ownership records/backup deferred.**
+**Resume from #135 candidate: verify CI and test automatic connection, navigation recovery, Find My Vehicle and parked text width/pages; #131 last field baseline. Native caller unresolved.**
