@@ -1,6 +1,7 @@
 package dev.tvsopen.transport
 
 import dev.tvsopen.protocol.VehicleModel
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -71,5 +72,22 @@ class RideConnectionPolicyTest {
                 address.lowercase(), model, ConnectionState.CONNECTING, address, model,
             ),
         )
+    }
+
+    @Test
+    fun preservesFastIgnitionRecoveryThenBacksOff() {
+        assertEquals(listOf(5_000L, 10_000L, 20_000L, 40_000L), (0..3).map(RideConnectionPolicy::reconnectDelayMs))
+        assertEquals(60_000L, RideConnectionPolicy.reconnectDelayMs(4))
+        assertEquals(60_000L, RideConnectionPolicy.reconnectDelayMs(9))
+        assertEquals(180_000L, RideConnectionPolicy.reconnectDelayMs(10))
+        assertEquals(180_000L, RideConnectionPolicy.reconnectDelayMs(1000))
+    }
+
+    @Test
+    fun onlyOneServiceDiscoveryRetry() {
+        assertFalse(RideConnectionPolicy.canRetryDiscovery(0))
+        assertTrue(RideConnectionPolicy.canRetryDiscovery(1))
+        assertFalse(RideConnectionPolicy.canRetryDiscovery(2))
+        assertFalse(RideConnectionPolicy.canRetryDiscovery(100))
     }
 }

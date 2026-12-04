@@ -11,6 +11,19 @@ import dev.tvsopen.protocol.VehicleModel
  */
 internal object RideConnectionPolicy {
 
+    // Fast recovery after ignition cycle; stop frequent retries after ten failures.
+    fun reconnectDelayMs(attempt: Int): Long = when (attempt) {
+        0 -> 5_000L
+        1 -> 10_000L
+        2 -> 20_000L
+        3 -> 40_000L
+        in 4..9 -> 60_000L
+        else -> 180_000L
+    }
+
+    // At most one retry of a failed service-discovery request on the same GATT.
+    fun canRetryDiscovery(attempts: Int): Boolean = attempts == 1
+
     fun isDuplicateActiveConnection(
         currentAddress: String?,
         currentModel: VehicleModel,

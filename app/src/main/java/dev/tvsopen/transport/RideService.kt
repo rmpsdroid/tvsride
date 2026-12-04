@@ -383,6 +383,8 @@ class RideService : android.app.Service() {
                         }
                         ConnectionState.DISCONNECTED -> {
                             diagnosticJob?.cancel()
+                            b.stopKeepalive()
+                            b.stopNavigation()
                             releaseWakeLock()
                             notify("Disconnected")
                             disconnectFinalizeJob?.cancel()
@@ -930,12 +932,8 @@ class RideService : android.app.Service() {
         if (reconnectJob?.isActive == true) return
 
         val attempt = reconnectAttempt
-        val wait = when {
-            attempt < RECONNECT_DELAYS_MS.size -> RECONNECT_DELAYS_MS[attempt]
-            attempt < 34 -> 60_000L
-            else -> 180_000L
-        }
-        reconnectAttempt = attempt + 1
+        val wait = RideConnectionPolicy.reconnectDelayMs(attempt)
+        reconnectAttempt = (attempt + 1).coerceAtMost(1000)
 
         // Protect the initial 5/10/20-second retries from Doze deferring their
         // coroutine timers. Keep this deliberately bounded; after three
@@ -1102,9 +1100,6 @@ class RideService : android.app.Service() {
         const val EXTRA_ADDRESS = "address"
         const val EXTRA_MODEL = "model"
 
-        private val RECONNECT_DELAYS_MS = longArrayOf(
-            5_000, 10_000, 20_000, 40_000,
-            60_000, 60_000, 60_000, 60_000, 60_000, 60_000,
-        )
+        // Retry timing is shared with the JVM policy tests.
     }
 }
