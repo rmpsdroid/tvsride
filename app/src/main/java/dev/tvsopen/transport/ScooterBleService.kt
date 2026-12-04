@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.content.Context
 import android.os.Build
@@ -22,14 +23,17 @@ import dev.tvsopen.log.Log
 import dev.tvsopen.protocol.Gatt
 import dev.tvsopen.protocol.GattConfig
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -67,12 +71,17 @@ class ScooterBleService(private val context: Context) {
     private val writeLock = Mutex()
     @Volatile
     private var gatt: BluetoothGatt? = null
-    private var writeChar: BluetoothGattCharacteristic? = null
+    @Volatile private var writeChar: BluetoothGattCharacteristic? = null
+    @Volatile private var retired = false
+    private data class PendingWrite(val client: BluetoothGatt, val characteristic: UUID, val result: CompletableDeferred<Int>)
+    @Volatile private var pendingWrite: PendingWrite? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var discoveryStarted = false
+    private var discoveryAttempts = 0
+    private var discoveryRetryPending = false
 
     private var dropWarned = false
     private var lastWriteFinishedAt = 0L
@@ -90,14 +99,20 @@ class ScooterBleService(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun connect(address: String, config: GattConfig = GattConfig.DEFAULT): Boolean {
-        if (gatt != null) return false
+        if (retired || gatt != null) return false
         val a = adapter ?: return false
+        if (!a.isEnabled) {
+            Log.i(TAG, "Bluetooth disabled; connection deferred")
+            return false
+        }
         val device: BluetoothDevice = try {
             a.getRemoteDevice(address)
         } catch (e: IllegalArgumentException) {
             Log.w(TAG, "bad address $address: ${e.message}")
             return false
         }
+        discoveryAttempts = 0
+        discoveryRetryPending = false
         _state.value = ConnectionState.CONNECTING
 
         val scanner: BluetoothLeScanner? = if (!config.autoConnect) a.bluetoothLeScanner else null
@@ -105,7 +120,7 @@ class ScooterBleService(private val context: Context) {
         val scanCallback = if (scanner != null) {
             object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult?) {
-                    if (result?.device?.address.equals(address, ignoreCase = true)) {
+                    if (!retired && result?.device?.address.equals(address, ignoreCase = true)) {
                         Log.i(TAG, "saved scooter advertisement found")
                         runCatching { scanner.stopScan(this) }
                         mainHandler.post { openGatt() }
@@ -121,12 +136,15 @@ class ScooterBleService(private val context: Context) {
             null
         }
 
-        openGatt = {
+        openGatt = { synchronized(this) {
+            mainHandler.removeCallbacks(openGatt)
             if (scanCallback != null && scanner != null) {
                 runCatching { scanner.stopScan(scanCallback) }
             }
-            if (gatt == null && _state.value == ConnectionState.CONNECTING) {
-                gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            activeScanner = null
+            activeScanCallback = null
+            if (!retired && gatt == null && _state.value == ConnectionState.CONNECTING) {
+                gatt = try { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     device.connectGatt(
                         context,
                         config.autoConnect,
@@ -136,13 +154,24 @@ class ScooterBleService(private val context: Context) {
                 } else {
                     @Suppress("DEPRECATION")
                     device.connectGatt(context, config.autoConnect, gattCallback)
+                } } catch (e: SecurityException) {
+                    Log.w(TAG, "GATT open refused: permission unavailable")
+                    null
+                } catch (e: IllegalStateException) {
+                    Log.w(TAG, "GATT open refused: adapter unavailable")
+                    null
+                }
+                if (gatt == null) {
+                    Log.w(TAG, "GATT open returned no client")
+                    _state.value = ConnectionState.DISCONNECTED
                 }
             }
-        }
+        } }
 
         if (scanner != null && scanCallback != null && a.isEnabled) {
             val startedScan = runCatching {
-                scanner.startScan(null, android.bluetooth.le.ScanSettings.Builder().build(), scanCallback)
+                val filter = ScanFilter.Builder().setDeviceAddress(address).build()
+                scanner.startScan(listOf(filter), android.bluetooth.le.ScanSettings.Builder().build(), scanCallback)
                 true
             }.getOrDefault(false)
             if (startedScan) {
@@ -157,9 +186,18 @@ class ScooterBleService(private val context: Context) {
         return gatt != null
     }
 
+    // Superseded transport must not open a delayed GATT client.
+    @Synchronized
+    fun retire() {
+        retired = true
+        pendingWrite?.result?.complete(-1)
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
     @SuppressLint("MissingPermission")
     suspend fun disconnect() {
-        mainHandler.removeCallbacksAndMessages(null)
+        // This transport is single-use; cancel any delayed GATT open first.
+        retire()
         val scan = activeScanner
         val callback = activeScanCallback
         if (scan != null && callback != null) {
@@ -175,12 +213,14 @@ class ScooterBleService(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     private fun closeGatt(g: BluetoothGatt) {
         if (gatt !== g) {
             runCatching { g.close() }
                 .onFailure { Log.w(TAG, "gatt close: ${it.message}") }
             return
         }
+        pendingWrite?.takeIf { it.client === g }?.result?.complete(-1)
         writeChar = null
         mainHandler.removeCallbacksAndMessages(null)
         activeScanner?.let { scanner ->
@@ -190,6 +230,8 @@ class ScooterBleService(private val context: Context) {
         activeScanCallback = null
         gatt = null
         discoveryStarted = false
+        discoveryRetryPending = false
+        synchronized(cccdLock) { cccdQueue.clear() }
         runCatching { g.close() }
             .onFailure { Log.w(TAG, "gatt close: ${it.message}") }
     }
@@ -205,7 +247,7 @@ class ScooterBleService(private val context: Context) {
         }
         val g = gatt
         val ch = writeChar
-        if (g == null || ch == null || _state.value != ConnectionState.CONNECTED) {
+        if (retired || g == null || ch == null || _state.value != ConnectionState.CONNECTED) {
             if (!dropWarned) {
                 dropWarned = true
                 val why = when {
@@ -222,33 +264,73 @@ class ScooterBleService(private val context: Context) {
         if (sinceLast in 0 until INTER_WRITE_DELAY_MS) {
             delay(INTER_WRITE_DELAY_MS - sinceLast)
         }
+        // The link may have dropped during the pacing delay.
+        if (retired || gatt !== g || writeChar !== ch || _state.value != ConnectionState.CONNECTED) {
+            return@withLock false
+        }
 
-        val ok = suspendCancellableCoroutine<Boolean> { cont ->
-            val result = try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    g.writeCharacteristic(
-                        ch, bytes, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
-                    ) == BluetoothGatt.GATT_SUCCESS
-                } else {
-                    @Suppress("DEPRECATION")
-                    ch.value = bytes
-                    @Suppress("DEPRECATION")
-                    ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                    @Suppress("DEPRECATION")
-                    g.writeCharacteristic(ch)
+        val mode = GattWritePolicy.mode(ch.properties) ?: return@withLock false
+        val type = when (mode) {
+            GattWriteMode.RESPONSE -> BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            GattWriteMode.NO_RESPONSE -> BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        }
+        // Keep a submitted response write serialized even if its caller (e.g.
+        // navigation) is cancelled. A timed-out response cannot be correlated
+        // with a later operation on the same characteristic: retire the link.
+        withContext(NonCancellable) {
+            val pending = if (mode == GattWriteMode.RESPONSE)
+                PendingWrite(g, ch.uuid, CompletableDeferred()) else null
+            val accepted = synchronized(this@ScooterBleService) {
+                if (retired || gatt !== g || writeChar !== ch ||
+                    _state.value != ConnectionState.CONNECTED) return@synchronized false
+                pendingWrite = pending
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        g.writeCharacteristic(ch, bytes, type) == BluetoothGatt.GATT_SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        ch.value = bytes
+                        @Suppress("DEPRECATION")
+                        ch.writeType = type
+                        @Suppress("DEPRECATION")
+                        g.writeCharacteristic(ch)
+                    }
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "write refused (permission)")
+                    false
+                } catch (e: IllegalStateException) {
+                    Log.w(TAG, "write refused (adapter state)")
+                    false
                 }
-            } catch (e: SecurityException) {
-                Log.e(TAG, "write refused: ${e.message}")
-                false
             }
-            cont.resumeWith(Result.success(result))
+            try {
+                if (!accepted) {
+                    Log.w(TAG, "GATT write submission refused (mode=$mode)")
+                    return@withContext false
+                }
+                val status = if (pending == null) BluetoothGatt.GATT_SUCCESS
+                    else withTimeoutOrNull(RESPONSE_TIMEOUT_MS) { pending.result.await() }
+                if (status == null) {
+                    Log.w(TAG, "GATT response timeout; closing ambiguous link")
+                    // Do not retry a possibly delivered packet on this client.
+                    failSetup(g, "write response timeout")
+                    return@withContext false
+                }
+                val ok = status == BluetoothGatt.GATT_SUCCESS && !retired && g === gatt &&
+                    _state.value == ConnectionState.CONNECTED
+                if (pending != null && status != BluetoothGatt.GATT_SUCCESS) {
+                    Log.w(TAG, "GATT write response status=$status")
+                }
+                if (ok) {
+                    dropWarned = false
+                    emit(BleFrame(BleFrame.Direction.OUTBOUND, bytes, System.currentTimeMillis()))
+                }
+                ok
+            } finally {
+                if (pendingWrite === pending) pendingWrite = null
+                lastWriteFinishedAt = SystemClock.elapsedRealtime()
+            }
         }
-        lastWriteFinishedAt = SystemClock.elapsedRealtime()
-        if (ok) {
-            dropWarned = false
-            emit(BleFrame(BleFrame.Direction.OUTBOUND, bytes, System.currentTimeMillis()))
-        }
-        ok
     }
 
     private fun emit(frame: BleFrame) {
@@ -265,13 +347,18 @@ class ScooterBleService(private val context: Context) {
 
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            if (g !== gatt) {
+            // Wait for connectGatt to publish the client before checking identity.
+            if (synchronized(this@ScooterBleService) { retired || g !== gatt }) {
                 Log.d(TAG, "ignoring connection callback from a stale GATT client")
                 runCatching { g.close() }
                 return
             }
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        failSetup(g, "connection status=$status")
+                        return
+                    }
                     Log.i(TAG, "GATT connected (status=$status); negotiating MTU")
                     _state.value = ConnectionState.CONNECTING
                     try {
@@ -284,42 +371,42 @@ class ScooterBleService(private val context: Context) {
                             startDiscovery(g)
                         }
                     } catch (e: SecurityException) {
-                        Log.e(TAG, "post-connect setup refused: ${e.message}")
+                        failSetup(g, "post-connect setup permission refused")
                     }
                 }
 
                 BluetoothProfile.STATE_DISCONNECTED -> {
-                    Log.w(TAG, "GATT disconnected (status=$status)")
-                    _state.value = ConnectionState.DISCONNECTED
+                    Log.w(TAG, "GATT disconnected (status=$status, phase=${_state.value})")
                     closeGatt(g)
+                    _state.value = ConnectionState.DISCONNECTED
                 }
             }
         }
 
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            if (g !== gatt) return
+            if (retired || g !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.w(TAG, "service discovery failed: status=$status")
-                _state.value = ConnectionState.DISCONNECTED
-                closeGatt(g)
+                retryDiscovery(g, "status=$status")
                 return
             }
             val svc = resolveVerifiedService(g)
             if (svc == null) {
-                Log.w(TAG, "no verified SmartXonnect service on ${g.device.address}")
-                _state.value = ConnectionState.DISCONNECTED
-                closeGatt(g)
+                failSetup(g, "no verified SmartXonnect service")
                 return
             }
             val ch = svc.getCharacteristic(UUID.fromString(Gatt.WRITE))
             if (ch == null) {
-                Log.w(TAG, "write characteristic ${Gatt.WRITE} missing")
-                _state.value = ConnectionState.DISCONNECTED
-                closeGatt(g)
+                failSetup(g, "write characteristic missing")
+                return
+            }
+            val mode = GattWritePolicy.mode(ch.properties)
+            if (mode == null) {
+                failSetup(g, "write characteristic has no supported write mode")
                 return
             }
             writeChar = ch
+            Log.i(TAG, "GATT write mode=$mode (transport status is not display acknowledgement)")
             Log.i(
                 TAG,
                 "service ready (${svc.uuid}), write char props=0x${ch.properties.toString(16)}",
@@ -332,7 +419,7 @@ class ScooterBleService(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
-            if (g !== gatt) return
+            if (retired || g !== gatt) return
             emit(BleFrame(BleFrame.Direction.INBOUND, value, System.currentTimeMillis()))
         }
 
@@ -342,14 +429,20 @@ class ScooterBleService(private val context: Context) {
             g: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
         ) {
-            if (g !== gatt) return
+            if (retired || g !== gatt) return
             @Suppress("DEPRECATION")
             val v = characteristic.value ?: return
             emit(BleFrame(BleFrame.Direction.INBOUND, v, System.currentTimeMillis()))
         }
 
+        override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            if (retired || g !== gatt) return
+            pendingWrite?.takeIf { it.client === g && it.characteristic == characteristic.uuid }
+                ?.result?.complete(status)
+        }
+
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            if (g !== gatt) return
+            if (retired || g !== gatt) return
             Log.i(TAG, "MTU=$mtu status=$status")
             startDiscovery(g)
         }
@@ -359,15 +452,13 @@ class ScooterBleService(private val context: Context) {
             descriptor: BluetoothGattDescriptor,
             status: Int,
         ) {
-            if (g !== gatt) {
+            if (retired || g !== gatt) {
                 Log.d(TAG, "ignoring descriptor write from a closed client")
                 return
             }
             Log.d(TAG, "descriptor write status=$status")
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.w(TAG, "notification subscription failed: status=$status")
-                _state.value = ConnectionState.DISCONNECTED
-                closeGatt(g)
+                failSetup(g, "notification subscription failed: status=$status")
                 return
             }
             writeNextCccd(g)
@@ -379,10 +470,11 @@ class ScooterBleService(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun writeNextCccd(g: BluetoothGatt) {
+        if (retired || g !== gatt) return
         val next = synchronized(cccdLock) {
             if (cccdQueue.isNotEmpty()) cccdQueue.removeFirst() else null
         } ?: run {
-            if (g === gatt && writeChar != null) {
+            if (!retired && g === gatt && writeChar != null) {
                 dropWarned = false
                 _state.value = ConnectionState.CONNECTED
                 Log.i(TAG, "GATT ready: service, write characteristic and notifications configured")
@@ -409,8 +501,8 @@ class ScooterBleService(private val context: Context) {
             }
         }
         if (!ok) {
-            Log.w(TAG, "CCCD write refused; continuing with the rest")
-            writeNextCccd(g)
+            // Do not declare the transport ready after a refused subscription.
+            failSetup(g, "CCCD write refused")
         }
     }
 
@@ -428,14 +520,35 @@ class ScooterBleService(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun startDiscovery(g: BluetoothGatt) {
-        if (g !== gatt || discoveryStarted) return
+        if (retired || g !== gatt || discoveryStarted || discoveryRetryPending) return
         discoveryStarted = true
+        discoveryAttempts++
         mainHandler.removeCallbacksAndMessages(null)
-        if (!discoverServices(g)) {
-            discoveryStarted = false
-            _state.value = ConnectionState.DISCONNECTED
-            closeGatt(g)
+        if (!discoverServices(g)) retryDiscovery(g, "request refused")
+    }
+
+    private fun retryDiscovery(g: BluetoothGatt, reason: String) {
+        if (retired || g !== gatt || discoveryRetryPending) return
+        if (!RideConnectionPolicy.canRetryDiscovery(discoveryAttempts)) {
+            failSetup(g, "service discovery failed after $discoveryAttempts attempts ($reason)")
+            return
         }
+        discoveryStarted = false
+        discoveryRetryPending = true
+        Log.w(TAG, "service discovery retry scheduled ($reason)")
+        mainHandler.postDelayed({
+            if (!retired && g === gatt && _state.value == ConnectionState.CONNECTING) {
+                discoveryRetryPending = false
+                startDiscovery(g)
+            }
+        }, DISCOVERY_RETRY_MS)
+    }
+
+    private fun failSetup(g: BluetoothGatt, reason: String) {
+        if (retired || g !== gatt) return
+        Log.w(TAG, "GATT setup failed: $reason")
+        closeGatt(g)
+        _state.value = ConnectionState.DISCONNECTED
     }
 
     @SuppressLint("MissingPermission")
@@ -476,15 +589,26 @@ class ScooterBleService(private val context: Context) {
         val pending = ArrayList<BluetoothGattDescriptor>()
         for (uuid in listOf(Gatt.READ, Gatt.DEVICE_INFO)) {
             val ch = svc.getCharacteristic(UUID.fromString(uuid)) ?: continue
-            g.setCharacteristicNotification(ch, true)
             val cccd = ch.getDescriptor(CCCD)
             val canNotify = (ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
-            if (cccd != null && canNotify) pending += cccd
-            else Log.d(TAG, "no notifiable CCCD for $uuid")
+            if (cccd != null && canNotify) {
+                val enabled = runCatching { g.setCharacteristicNotification(ch, true) }.getOrDefault(false)
+                if (!enabled) {
+                    if (uuid == Gatt.READ) {
+                        failSetup(g, "read notification registration refused")
+                        return
+                    }
+                    Log.w(TAG, "optional device-info notification registration refused")
+                } else {
+                    pending += cccd
+                }
+            } else if (uuid == Gatt.READ) {
+                failSetup(g, "read characteristic has no notification CCCD")
+                return
+            } else Log.d(TAG, "no notifiable CCCD for optional device info")
         }
         if (pending.isEmpty()) {
-            _state.value = ConnectionState.CONNECTED
-            Log.i(TAG, "GATT ready: no notification descriptors required")
+            failSetup(g, "no notification descriptors queued")
             return
         }
         synchronized(cccdLock) {
@@ -497,7 +621,9 @@ class ScooterBleService(private val context: Context) {
     companion object {
         private const val TAG = "ScooterBle"
         private const val DISCOVERY_FALLBACK_MS = 2500L
+        private const val DISCOVERY_RETRY_MS = 750L
         private const val WRITE_READY_WAIT_MS = 2_000L
+        private const val RESPONSE_TIMEOUT_MS = 2_000L
         private const val INTER_WRITE_DELAY_MS = 120L
         private const val PRE_CONNECT_SCAN_MS = 1200L
 

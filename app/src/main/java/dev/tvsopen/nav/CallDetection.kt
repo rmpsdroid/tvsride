@@ -59,10 +59,10 @@ internal object CallDetection {
     }
 
     /** Returns the optional short label used for missed or outgoing calls. */
-    fun callTypeLabel(title: String, rawCallType: String?, enabled: Boolean): String {
+    fun callTypeLabel(title: String, rawCallType: String?, enabled: Boolean, category: String? = null): String {
         if (!enabled) return ""
         return when {
-            title.contains("missed", ignoreCase = true) -> "Missed"
+            category == "missed_call" || title.contains("missed", ignoreCase = true) -> "Missed"
             title.contains("outgoing", ignoreCase = true) || rawCallType == "2" -> "Out"
             else -> ""
         }

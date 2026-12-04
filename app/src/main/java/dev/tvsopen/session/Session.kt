@@ -33,6 +33,7 @@ data class Telemetry(
     val engineTempC: Int? = null,         // SM4 idx 8
     val batteryVoltage: Int? = null,      // SM4 idx 11
     val lastFrameAt: Long = 0L,
+    val lastSpeedAt: Long = 0L,
     val odometerAtConnectKm: Double? = null,
 ) {
     fun connectedDistanceKm(): Double? {
@@ -74,6 +75,8 @@ data class ClusterAlert(
     val messageSender: String? = null,
     val messageBody: String? = null,
     val messagePostedAtMs: Long = 0L,
+    val simIncoming: Boolean = false,
+    val callSummary: Boolean = false,
 ) {
     enum class Kind { CALL, MESSAGE }
 }
@@ -100,6 +103,10 @@ object Session {
 
     private val _alert = MutableStateFlow<ClusterAlert?>(null)
     val alert: StateFlow<ClusterAlert?> = _alert.asStateFlow()
+
+    private val _clusterTestStatus = MutableStateFlow("Ready for a parked cluster test")
+    val clusterTestStatus: StateFlow<String> = _clusterTestStatus.asStateFlow()
+    fun setClusterTestStatus(status: String) { _clusterTestStatus.value = status }
 
     private val _simCallActive = MutableStateFlow(false)
     private val _pendingMessage = MutableStateFlow<ClusterAlert?>(null)
@@ -193,6 +200,7 @@ object Session {
             lastDisconnectAt = now
             android.util.Log.i("Session", "link lost; ride finalization pending")
         }
+        if (!isConnected || !wasConnected) _telemetry.update { it.copy(lastSpeedAt = 0L) }
         _connection.value = ConnectionState1(state, model, address)
     }
 
@@ -232,6 +240,7 @@ object Session {
                 }
                 val updated = cur.copy(
                     speedKmh = speed,
+                    lastSpeedAt = if (frame.field(Field.SPEED) != null) now else cur.lastSpeedAt,
                     odometerKm = odo,
                     odometerAtConnectKm = baselineOdo,
                     fuelBars = frame.field(Field.FUEL_LEVEL)?.toInt()
@@ -301,19 +310,23 @@ object Session {
         _hud.update(transform)
     }
 
+    @Synchronized
     fun onAlert(alert: ClusterAlert?) {
         when (alert?.kind) {
             ClusterAlert.Kind.MESSAGE -> {
                 // Never let a message notification replace an active call.
                 // Keep the newest message and surface it after the call ends.
+                if (alert.callSummary && (_simCallActive.value || (_alert.value != null && _alert.value?.callSummary != true))) return
                 if (_alert.value?.kind == ClusterAlert.Kind.CALL) {
                     _pendingMessage.value = alert
                     return
                 }
             }
             ClusterAlert.Kind.CALL -> {
+                // Other notification sources must not replace a ringing SIM call.
+                if (_simCallActive.value && _alert.value?.simIncoming == true && !alert.simIncoming) return
                 // A call takes priority over a message already on screen.
-                _alert.value?.takeIf { it.kind == ClusterAlert.Kind.MESSAGE }?.let {
+                _alert.value?.takeIf { it.kind == ClusterAlert.Kind.MESSAGE && !it.callSummary }?.let {
                     _pendingMessage.value = it
                 }
             }
@@ -322,19 +335,42 @@ object Session {
         _alert.value = alert
     }
 
-    fun setSimCallActive(active: Boolean) {
-        _simCallActive.value = active
+    // The telephony callback owns the incoming banner; OFFHOOK and IDLE both
+    // finish the ring, but must not clear an unrelated app call or queued message.
+    @Synchronized
+    fun setSimCallRinging(ringing: Boolean) {
+        _simCallActive.value = ringing
+        if (!ringing && _alert.value?.simIncoming == true) {
+            _alert.value = _pendingMessage.value
+            _pendingMessage.value = null
+        }
     }
 
+    @Synchronized
+    fun onSimIncomingAlert(alert: ClusterAlert, fallbackOnly: Boolean = false): Boolean {
+        if (!_simCallActive.value) return false
+        val current = _alert.value?.takeIf { it.simIncoming }
+        if (fallbackOnly && current != null) return false
+        onAlert(SimCallerPolicy.merge(current, alert))
+        return true
+    }
+
+    /** Release a completed message without clearing a newer repost or a call. */
+    @Synchronized
+    fun completeMessage(expected: ClusterAlert) {
+        if (expected.kind != ClusterAlert.Kind.MESSAGE) return
+        if (_pendingMessage.value == expected) _pendingMessage.value = null
+        if (_alert.value == expected) _alert.value = null
+    }
+
+    @Synchronized
     fun clearAlert(key: String) {
         if (_pendingMessage.value?.key == key) _pendingMessage.value = null
 
         val current = _alert.value ?: return
         if (current.key != key) return
-        // Samsung removes/reposts its in-call notification when a call is
-        // answered. The SIM state, not that notification lifecycle, owns the
-        // lifetime of a mirrored cellular call.
-        if (current.kind == ClusterAlert.Kind.CALL && _simCallActive.value) return
+        // Notification replacement must not end the incoming ringing banner.
+        if (current.simIncoming && _simCallActive.value) return
 
         if (current.kind == ClusterAlert.Kind.CALL) {
             _alert.value = _pendingMessage.value
@@ -344,6 +380,7 @@ object Session {
         }
     }
 
+    @Synchronized
     fun clearActiveCall() {
         _simCallActive.value = false
         if (_alert.value?.kind == ClusterAlert.Kind.CALL) {

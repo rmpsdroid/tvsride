@@ -14,6 +14,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.tvsopen.log.Log
+import dev.tvsopen.nav.MapsNotificationListener
 import dev.tvsopen.nav.NavInstruction
 import dev.tvsopen.nav.NavigationBridge
 import dev.tvsopen.nav.MessageTextFormatter
@@ -34,12 +35,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -50,8 +55,10 @@ class RideService : android.app.Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var bridge: NavigationBridge? = null
-    private var ble: ScooterBleService? = null
+    @Volatile private var ble: ScooterBleService? = null
     private var linkJob: Job? = null
+    private var transportCloseJob: Job? = null
+    private var transportStart: CompletableDeferred<Boolean>? = null
     private var lastModel: VehicleModel = VehicleModel.NTORQ
     private var lastAddress: String? = null
     private var driver: ProtocolDriver? = null
@@ -60,16 +67,18 @@ class RideService : android.app.Service() {
     private var lastCallSwitch = 0
     private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
-    private var tearingDown = false
+    @Volatile private var tearingDown = false
     private var linkWakeLock: android.os.PowerManager.WakeLock? = null
     private var reconnectWakeLock: android.os.PowerManager.WakeLock? = null
     private var hadLiveLink = false
     private var telephonyCallMonitor: TelephonyCallMonitor? = null
     private var callFallbackJob: Job? = null
-    private var pendingMessageAlert: ClusterAlert? = null
+    @Volatile private var pendingMessageAlert: ClusterAlert? = null
     private var pendingMessageAtMs: Long = 0L
     private var lastSentMessageSignature: String? = null
     private var disconnectFinalizeJob: Job? = null
+    @Volatile private var diagnosticJob: Job? = null
+    @Volatile private var simState: Int? = null
 
     private fun holdWakeLock() {
         if (linkWakeLock?.isHeld == true) return
@@ -120,40 +129,32 @@ class RideService : android.app.Service() {
         Log.enableFileSink(java.io.File(filesDir, "logs"))
         Session.attachRideLog(applicationContext)
         telephonyCallMonitor = TelephonyCallMonitor(applicationContext) { callState ->
+            simState = callState
+            if (callState != TelephonyManager.CALL_STATE_IDLE) diagnosticJob?.cancel()
             when (callState) {
                 TelephonyManager.CALL_STATE_RINGING -> {
                     val mirrorCalls = RidePrefs.load(applicationContext).mirrorPhoneCalls
-                    Session.setSimCallActive(mirrorCalls)
-                    if (mirrorCalls) {
-                        // Samsung often posts the InCallUI notification a few
-                        // hundred milliseconds after TelephonyCallback.RINGING.
-                        // Wait for that richer event before sending any caller
-                        // packets, otherwise the cluster receives an empty
-                        // caller record first and may not refresh the popup.
-                        callFallbackJob?.cancel()
-                        callFallbackJob = scope.launch {
-                            delay(CALL_NOTIFICATION_GRACE_MS)
-                            if (Session.alert.value?.kind != ClusterAlert.Kind.CALL) {
-                                Session.onAlert(
-                                    ClusterAlert(
-                                        kind = ClusterAlert.Kind.CALL,
-                                        title = "Incoming call",
-                                        key = "telephony-sim-call",
-                                    ),
-                                )
-                                Log.i(TAG, "SIM call fallback alert published after notification wait")
-                            }
-                        }
-                    }
+                    Session.setSimCallRinging(mirrorCalls)
+                    callFallbackJob?.cancel()
+                    callFallbackJob = if (mirrorCalls) scope.launch {
+                        delay(CALL_NOTIFICATION_GRACE_MS)
+                        if (Session.onSimIncomingAlert(
+                                ClusterAlert(
+                                    kind = ClusterAlert.Kind.CALL,
+                                    title = "Incoming call",
+                                    key = "telephony-sim-call",
+                                ),
+                                fallbackOnly = true,
+                            )
+                        ) Log.i(TAG, "SIM ringing fallback published after notification wait")
+                    } else null
                 }
-                TelephonyManager.CALL_STATE_IDLE -> {
+                TelephonyManager.CALL_STATE_IDLE, TelephonyManager.CALL_STATE_OFFHOOK -> {
                     callFallbackJob?.cancel()
                     callFallbackJob = null
-                    Session.clearActiveCall()
+                    Session.setSimCallRinging(false)
+                    Log.i(TAG, "SIM incoming banner closed (state=$callState)")
                 }
-                // OFFHOOK means the call was answered or outgoing. Keep the
-                // alert until IDLE so the cluster is not cleared mid-call.
-                else -> Unit
             }
         }.also { it.start() }
         Log.i(TAG, "service created (v${dev.tvsopen.BuildConfig.VERSION_NAME}, sdk ${android.os.Build.VERSION.SDK_INT})")
@@ -186,9 +187,17 @@ class RideService : android.app.Service() {
                     connect(address, model)
                 }
             }
-            ACTION_FIND_MY -> bridge?.setFindMyScooter(true)
-            ACTION_STOP_FIND_MY -> bridge?.setFindMyScooter(false)
-            ACTION_START_NAV -> bridge?.startNavigation()
+            ACTION_FIND_MY -> {
+                Log.i(TAG, "Find My Vehicle requested (connected=${ble?.state?.value == ConnectionState.CONNECTED})")
+                bridge?.setFindMyScooter(true)
+            }
+            ACTION_STOP_FIND_MY -> {
+                Log.i(TAG, "Find My Vehicle stop requested")
+                bridge?.setFindMyScooter(false)
+            }
+            ACTION_START_NAV -> { diagnosticJob?.cancel(); bridge?.startNavigation() }
+            ACTION_CLUSTER_TEST -> startClusterTest(intent.getStringExtra(EXTRA_TEST))
+            ACTION_CLEAR_CLUSTER_TEST -> diagnosticJob?.cancel()
             ACTION_STOP_NAV -> bridge?.stopNavigation()
             ACTION_UPDATE_RIDER_NAME -> sendRiderNameIfConnected()
             ACTION_SET_BRIGHTNESS -> {
@@ -229,7 +238,23 @@ class RideService : android.app.Service() {
         connect(address, model)
     }
 
+    @Synchronized
     fun connect(address: String, model: VehicleModel, fromReconnect: Boolean = false): Boolean {
+        val currentState = effectiveConnectionState()
+        if (RideConnectionPolicy.isDuplicateActiveConnection(
+                currentAddress = lastAddress,
+                currentModel = lastModel,
+                currentState = currentState,
+                requestedAddress = address,
+                requestedModel = model,
+            )
+        ) {
+            Log.d(TAG, "duplicate connect ignored (same vehicle; state=$currentState)")
+            return true
+        }
+
+        diagnosticJob?.cancel()
+        transportStart?.cancel()
         linkJob?.cancel()
         linkJob = null
         if (!fromReconnect) {
@@ -244,8 +269,14 @@ class RideService : android.app.Service() {
 
         enterForeground()
         ble?.let { old ->
-            scope.launch(NonCancellable) {
+            old.retire()
+            // Chain physical closes across rapid selections. The replacement
+            // transport may exist in memory, but must not open GATT yet.
+            val priorClose = transportCloseJob
+            transportCloseJob = scope.launch(NonCancellable) {
+                priorClose?.join()
                 runCatching { old.disconnect() }
+                    .onFailure { Log.w(TAG, "previous transport close failed: ${it.message}") }
             }
         }
         ble = null
@@ -269,32 +300,36 @@ class RideService : android.app.Service() {
         Log.i(TAG, "connecting to ${model.displayName} at $address")
         notify("Connecting to ${model.displayName}…")
 
-        val started = try {
-            transport.connect(address)
-        } catch (e: SecurityException) {
-            Log.e(TAG, "connect refused (permission?): ${e.message}")
-            false
-        }
-        if (!started) {
-            val alreadyUp = Session.connection.value.state == ConnectionState.CONNECTED
-            val reason = when {
-                transport.adapter == null -> "no Bluetooth adapter"
-                alreadyUp -> "already connected"
-                else -> "retrying BLE link"
-            }
-            Log.w(TAG, "connect not started: $reason")
-            notify("Waiting for scooter ($reason)…")
-            Session.onConnection(ConnectionState.DISCONNECTED, model, address)
-            if (!alreadyUp && transport.adapter != null) {
-                scope.launch {
-                    runCatching { transport.disconnect() }
-                    if (!tearingDown) scheduleReconnect(address, model)
+        val previousClose = transportCloseJob
+        val startGate = CompletableDeferred<Boolean>()
+        transportStart = startGate
+        linkJob = scope.launch {
+            previousClose?.join()
+            val started = synchronized(this@RideService) {
+                if (ble !== transport || tearingDown) return@launch
+                try {
+                    transport.connect(address)
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "connect refused (permission?): ${e.message}")
+                    false
                 }
             }
-            return false
-        }
+            if (!started) {
+                runCatching { transport.disconnect() }
+                synchronized(this@RideService) {
+                    if (ble !== transport || tearingDown) return@launch
+                    val reason = if (transport.adapter == null) "no Bluetooth adapter" else "retrying BLE link"
+                    Log.w(TAG, "connect not started: $reason")
+                    notify("Waiting for scooter ($reason)…")
+                    Session.onConnection(ConnectionState.DISCONNECTED, model, address)
+                    startGate.complete(false)
+                    if (transport.adapter != null) scheduleReconnect(address, model, transport)
+                }
+                return@launch
+            }
+            startGate.complete(true)
 
-        linkJob = scope.launch {
+            // Link state collection begins only after the old client closed.
             launch {
                 delay(CONNECT_ATTEMPT_TIMEOUT_MS)
                 if (transport.state.value == ConnectionState.CONNECTING ||
@@ -320,7 +355,7 @@ class RideService : android.app.Service() {
             }
             launch {
                 transport.frames.collect { frame ->
-                    if (frame.direction != BleFrame.Direction.INBOUND) return@collect
+                    if (ble !== transport || tearingDown || frame.direction != BleFrame.Direction.INBOUND) return@collect
                     val response = driver.buildChallengeResponse(frame.bytes)
                     if (response != null) {
                         Log.i(TAG, "answering cluster challenge")
@@ -336,6 +371,8 @@ class RideService : android.app.Service() {
             }
             launch {
                 transport.state.collect { st ->
+                    synchronized(this@RideService) {
+                    if (ble !== transport || tearingDown) return@collect
                     Session.onConnection(st, model, address)
                     Log.d(TAG, "state -> $st")
                     when (st) {
@@ -351,6 +388,7 @@ class RideService : android.app.Service() {
                             holdWakeLock()
                             if (RidePrefs.load(this@RideService).navigationMirroring) {
                                 b.startNavigation()
+                                MapsNotificationListener.replayActiveOnConnect()
                             }
                             applySavedClusterSettings()
                             if (driver.capabilities.keepalive) {
@@ -364,6 +402,9 @@ class RideService : android.app.Service() {
                             }
                         }
                         ConnectionState.DISCONNECTED -> {
+                            diagnosticJob?.cancel()
+                            b.stopKeepalive()
+                            b.stopNavigation()
                             releaseWakeLock()
                             notify("Disconnected")
                             disconnectFinalizeJob?.cancel()
@@ -373,9 +414,10 @@ class RideService : android.app.Service() {
                                     recordParkedIfPossible()
                                 }
                             }
-                            scheduleReconnect(address, model)
+                            scheduleReconnect(address, model, transport)
                         }
                         else -> Unit
+                    }
                     }
                 }
             }
@@ -407,10 +449,10 @@ class RideService : android.app.Service() {
                             if (frames.isEmpty()) break
                             var complete = true
                             repeat(MESSAGE_ALERT_REPEAT_COUNT) { index ->
-                                for (frame in frames) {
-                                    if (transport.state.value != ConnectionState.CONNECTED ||
-                                        !transport.write(frame)
-                                    ) {
+                                for ((row, frame) in frames.withIndex()) {
+                                    val accepted = transport.state.value == ConnectionState.CONNECTED && transport.write(frame)
+                                    Log.i(TAG, "message TX repeat=${index + 1} row=${row + 1} header=${frameHeader(frame)} bytes=${frame.size} accepted=$accepted")
+                                    if (!accepted) {
                                         complete = false
                                         break
                                     }
@@ -425,6 +467,10 @@ class RideService : android.app.Service() {
                             if (pendingMessageAlert?.let(::messageSignature) == signature) {
                                 pendingMessageAlert = null
                             }
+                            // Submission is finished, not a hardware display ACK.
+                            // Release only this exact message; a newer notification
+                            // with the same Android key or a ringing call must survive.
+                            Session.completeMessage(next)
                             Log.i(
                                 TAG,
                                 "cluster message alert replayed " +
@@ -440,11 +486,14 @@ class RideService : android.app.Service() {
                     alert to state
                 }.collect { (alert, state) ->
                     if (state != ConnectionState.CONNECTED) {
-                        if (alert?.kind == ClusterAlert.Kind.MESSAGE) rememberPendingMessage(alert)
+                        if (alert?.callSummary == true) Session.clearAlert(alert.key)
+                        else if (alert?.kind == ClusterAlert.Kind.MESSAGE) rememberPendingMessage(alert)
                         messageReplayJob?.cancel()
                         messageReplayJob = null
                         return@collect
                     }
+
+                    if (alert != null) diagnosticJob?.cancelAndJoin()
 
                     if (lastConnectedAlert?.kind == ClusterAlert.Kind.CALL &&
                         alert?.kind != ClusterAlert.Kind.CALL
@@ -454,7 +503,7 @@ class RideService : android.app.Service() {
 
                     when (alert?.kind) {
                         ClusterAlert.Kind.CALL -> {
-                            messageReplayJob?.cancel()
+                            messageReplayJob?.cancelAndJoin()
                             messageReplayJob = null
                             // Session owns any message that arrived during the
                             // call and will restore it when the call ends.
@@ -462,8 +511,22 @@ class RideService : android.app.Service() {
                             sendAlert(driver, transport, alert)
                         }
                         ClusterAlert.Kind.MESSAGE -> {
-                            rememberPendingMessage(alert)
-                            startMessageReplay()
+                            if (alert.callSummary) {
+                                // Optional summaries are text, never native incoming caller frames.
+                                // Send once on this link only; never add to reconnect queue.
+                                if (System.currentTimeMillis() - alert.messagePostedAtMs in 0..5_000L) {
+                                    messageReplayJob?.cancelAndJoin()
+                                    messageReplayJob = null
+                                    for (frame in buildMessageFrames(driver, alert)) {
+                                        if (Session.alert.value != alert || transport.state.value != ConnectionState.CONNECTED) break
+                                        val accepted = transport.write(frame)
+                                        Log.i(TAG, "call summary TX header=${frameHeader(frame)} accepted=$accepted")
+                                    }
+                                }
+                            } else {
+                                rememberPendingMessage(alert)
+                                startMessageReplay()
+                            }
                         }
                         null -> {
                             if (pendingMessageIfFresh() != null &&
@@ -584,6 +647,7 @@ class RideService : android.app.Service() {
     }
 
     private fun rememberPendingMessage(alert: ClusterAlert) {
+        if (alert.callSummary) return
         val signature = messageSignature(alert)
         if (signature == lastSentMessageSignature) return
         pendingMessageAlert = alert
@@ -627,6 +691,116 @@ class RideService : android.app.Service() {
         return listOf(frame)
     }
 
+    private fun frameHeader(frame: ByteArray): String =
+        frame.take(2).joinToString("") { "%02X".format(it.toInt() and 0xFF) }
+
+    private fun clusterTestBlockReason(transport: ScooterBleService): String? {
+        val telemetry = Session.telemetry.value
+        val age = System.currentTimeMillis() - telemetry.lastSpeedAt
+        return when {
+            ble !== transport || tearingDown -> "link changing"
+            lastModel != VehicleModel.JUPITER_110 -> "Jupiter 110 required"
+            transport.state.value != ConnectionState.CONNECTED ||
+                Session.connection.value.state != ConnectionState.CONNECTED -> "not connected"
+            telemetry.speedKmh != 0 -> "zero speed required"
+            age !in 0..5_000L -> "speed telemetry stale"
+            RidePrefs.load(applicationContext).navigationMirroring -> "turn navigation mirroring off"
+            Session.hud.value.active -> "active navigation route"
+            simState != TelephonyManager.CALL_STATE_IDLE -> "SIM not confirmed idle"
+            Session.alert.value != null -> "active phone alert"
+            pendingMessageIfFresh() != null -> "pending message replay"
+            else -> null
+        }
+    }
+
+    private fun testAllowed(transport: ScooterBleService): Boolean {
+        val reason = clusterTestBlockReason(transport) ?: return true
+        Log.i(TAG, "cluster test interrupted: $reason")
+        return false
+    }
+
+    @Synchronized
+    private fun startClusterTest(raw: String?) {
+        val test = ClusterDisplayTest.values().firstOrNull { it.name == raw } ?: return
+        if (diagnosticJob?.isCompleted == false) {
+            Log.i(TAG, "cluster test ignored: another test running")
+            return
+        }
+        val transport = ble
+        val activeDriver = driver
+        if (transport == null || activeDriver == null) {
+            Session.setClusterTestStatus("Blocked: no active transport")
+            Log.i(TAG, "cluster test blocked: no active transport")
+            return
+        }
+        val reason = clusterTestBlockReason(transport)
+        if (reason != null) {
+            Session.setClusterTestStatus("Blocked: $reason")
+            Log.i(TAG, "cluster test blocked: $reason")
+            return
+        }
+        val rounds = ClusterDisplayTest.rounds(test, activeDriver)
+        val totalFrames = rounds.sumOf { it.size }
+        if (rounds.isEmpty() || rounds.any { it.isEmpty() }) {
+            Session.setClusterTestStatus("Blocked: no supported frames")
+            return
+        }
+        Session.setClusterTestStatus("Running: ${test.label}")
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            var accepted = 0
+            var completed = false
+            try {
+                for ((round, frames) in rounds.withIndex()) {
+                    for ((index, frame) in frames.withIndex()) {
+                        if (!testAllowed(transport)) return@launch
+                        val ok = transport.write(frame)
+                        if (ok) accepted++
+                        val sub = if (frameHeader(frame) == "5B43") frame[2].toInt() and 0xFF else -1
+                        Log.i(TAG, "cluster test ${test.name} repeat=${round + 1} frame=${index + 1} header=${frameHeader(frame)} sub=$sub bytes=${frame.size} accepted=$ok")
+                        if (!ok) return@launch
+                    }
+                    if (round < rounds.lastIndex) {
+                        repeat(test.intervalMs / 250) {
+                            delay(250L)
+                            if (!testAllowed(transport)) return@launch
+                        }
+                    }
+                }
+                // Keep the usual connection keepalive running. Stop testing if
+                // the scooter moves, data becomes stale, a call or nav starts.
+                repeat(test.observationMs / 250) {
+                    delay(250L)
+                    if (!testAllowed(transport)) return@launch
+                }
+                completed = true
+            } finally {
+                // Only clear on the same connected link; never replay test data.
+                // Cancellation is bounded by transport.write's own pacing.
+                withContext(NonCancellable) {
+                    if (ble === transport && transport.state.value == ConnectionState.CONNECTED) {
+                        val clears = ClusterDisplayTest.clearFrames(test, activeDriver)
+                        for (frame in clears) {
+                            if (ble !== transport || transport.state.value != ConnectionState.CONNECTED) break
+                            val ok = transport.write(frame)
+                            Log.i(TAG, "cluster test clear header=${frameHeader(frame)} accepted=$ok")
+                        }
+                    }
+                    Session.setClusterTestStatus(
+                        "${test.label}: ${if (completed) "finished" else "stopped"}; $accepted/$totalFrames accepted. Check cluster visually."
+                    )
+                    Log.i(TAG, "cluster test ${test.name} finished=$completed accepted=$accepted")
+                }
+            }
+        }
+        diagnosticJob = job
+        job.invokeOnCompletion {
+            if (diagnosticJob === job && Session.clusterTestStatus.value.startsWith("Running:")) {
+                Session.setClusterTestStatus("Test stopped; no display confirmation")
+            }
+        }
+        job.start()
+    }
+
     private fun isGenericCallerLabel(value: String): Boolean =
         value.trim().lowercase(Locale.ROOT) in setOf(
             "incoming call",
@@ -661,9 +835,18 @@ class RideService : android.app.Service() {
                 val frames = driver.buildCallerFrames(number, alert.callerCountryCode, name)
                 if (frames.isNotEmpty()) {
                     var written = 0
-                    for (frame in frames) {
-                        if (transport.write(frame)) written++
+                    val startedAt = android.os.SystemClock.elapsedRealtime()
+                    for ((index, frame) in frames.withIndex()) {
+                        val accepted = transport.write(frame)
+                        if (accepted) written++
+                        // Header metadata only; never log caller bytes or text.
+                        val header = frame.take(2).joinToString("") { "%02X".format(it.toInt() and 0xFF) }
+                        val subId = if (header == "5B43" && frame.size == 21) {
+                            "%02X".format(frame[2].toInt() and 0xFF)
+                        } else "n/a"
+                        Log.i(TAG, "caller TX ${index + 1}/${frames.size} header=$header sub=$subId bytes=${frame.size} accepted=$accepted")
                     }
+                    Log.i(TAG, "caller TX elapsed=${android.os.SystemClock.elapsedRealtime() - startedAt}ms; cluster rendering unverified")
                     if (written == frames.size) {
                         Log.i(TAG, "cluster call alert written ($written caller frames; details redacted)")
                     } else {
@@ -764,9 +947,19 @@ class RideService : android.app.Service() {
         }
     }
 
-    private fun scheduleReconnect(address: String, model: VehicleModel) {
-        if (tearingDown) return
-        val currentState = ble?.state?.value
+    private fun effectiveConnectionState(): ConnectionState? {
+        val transport = ble ?: return null
+        return RideConnectionPolicy.effectiveState(
+            transport.state.value,
+            transportStart?.isCompleted == false && linkJob?.isActive == true &&
+                Session.connection.value.state == ConnectionState.CONNECTING,
+        )
+    }
+
+    @Synchronized
+    private fun scheduleReconnect(address: String, model: VehicleModel, expectedTransport: ScooterBleService? = ble) {
+        if (tearingDown || ble !== expectedTransport) return
+        val currentState = effectiveConnectionState()
         if (currentState == ConnectionState.CONNECTED ||
             currentState == ConnectionState.CONNECTING ||
             currentState == ConnectionState.SCANNING
@@ -774,12 +967,8 @@ class RideService : android.app.Service() {
         if (reconnectJob?.isActive == true) return
 
         val attempt = reconnectAttempt
-        val wait = when {
-            attempt < RECONNECT_DELAYS_MS.size -> RECONNECT_DELAYS_MS[attempt]
-            attempt < 34 -> 60_000L
-            else -> 180_000L
-        }
-        reconnectAttempt = attempt + 1
+        val wait = RideConnectionPolicy.reconnectDelayMs(attempt)
+        reconnectAttempt = (attempt + 1).coerceAtMost(1000)
 
         // Protect the initial 5/10/20-second retries from Doze deferring their
         // coroutine timers. Keep this deliberately bounded; after three
@@ -794,49 +983,73 @@ class RideService : android.app.Service() {
                 if (protectRetry) " (bounded wake lock)" else "",
         )
 
-        reconnectJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext[Job]
             var retryAgain = false
             try {
                 delay(wait)
-                if (tearingDown) return@launch
-                val active = ble?.state?.value
-                if (active == ConnectionState.CONNECTED ||
-                    active == ConnectionState.CONNECTING ||
-                    active == ConnectionState.SCANNING
-                ) return@launch
-
-                val started = connect(address, model, fromReconnect = true)
-                if (!started) {
-                    Log.w(TAG, "reconnect attempt #${attempt + 1} could not start")
-                    retryAgain = true
-                    return@launch
+                val transport = synchronized(this@RideService) {
+                    if (tearingDown || reconnectJob !== owner) return@launch
+                    val active = effectiveConnectionState()
+                    if (active == ConnectionState.CONNECTED ||
+                        active == ConnectionState.CONNECTING ||
+                        active == ConnectionState.SCANNING
+                    ) return@launch
+                    if (!connect(address, model, fromReconnect = true)) {
+                        Log.w(TAG, "reconnect attempt #${attempt + 1} could not start")
+                        retryAgain = true
+                        return@launch
+                    }
+                    ble to transportStart
                 }
-
-                val transport = ble
-                val terminal = if (transport == null) null else withTimeoutOrNull(CONNECT_ATTEMPT_TIMEOUT_MS) {
-                    transport.state.first {
+                val terminal = withTimeoutOrNull(CONNECT_ATTEMPT_TIMEOUT_MS) {
+                    val (client, gate) = transport
+                    if (client == null || gate == null || !gate.await()) return@withTimeoutOrNull ConnectionState.DISCONNECTED
+                    client.state.first {
                         it == ConnectionState.CONNECTED || it == ConnectionState.DISCONNECTED
                     }
                 }
                 if (terminal != ConnectionState.CONNECTED) {
                     Log.w(TAG, "reconnect attempt #${attempt + 1} timed out or disconnected")
-                    runCatching { transport?.disconnect() }
+                    synchronized(this@RideService) {
+                        if (reconnectJob !== owner || ble !== transport.first || tearingDown) return@launch
+                        transport.first?.retire()
+                        // A timeout waiting for an old client to close must not
+                        // leave a pending start gate or permit a later GATT open.
+                        if (transport.second?.complete(false) == true) {
+                            linkJob?.cancel()
+                            Session.onConnection(ConnectionState.DISCONNECTED, model, address)
+                        }
+                    }
+                    runCatching { transport.first?.disconnect() }
                     retryAgain = true
                 } else {
                     Log.i(TAG, "reconnect attempt #${attempt + 1} connected")
                 }
             } finally {
-                releaseReconnectWakeLock()
-                if (retryAgain && !tearingDown) {
-                    reconnectJob = null
-                    scheduleReconnect(address, model)
+                synchronized(this@RideService) {
+                    // A cancelled retry must not release a newer retry's wake
+                    // lock, clear its job or schedule work for an old vehicle.
+                    if (reconnectJob === owner) {
+                        reconnectJob = null
+                        releaseReconnectWakeLock()
+                        if (retryAgain && !tearingDown) {
+                            scheduleReconnect(address, model)
+                        }
+                    }
                 }
             }
         }
+        reconnectJob = job
+        job.start()
     }
 
+    @Synchronized
     private fun teardown() {
         tearingDown = true
+        transportStart?.cancel()
+        transportStart = null
+        diagnosticJob?.cancel()
         reconnectJob?.cancel()
         reconnectJob = null
         releaseReconnectWakeLock()
@@ -856,9 +1069,12 @@ class RideService : android.app.Service() {
         driver = null
         Session.onConnection(ConnectionState.DISCONNECTED, lastModel, lastAddress)
         val transport = ble
+        transport?.retire()
         ble = null
         if (transport != null) {
-            scope.launch(NonCancellable) {
+            val priorClose = transportCloseJob
+            transportCloseJob = scope.launch(NonCancellable) {
+                priorClose?.join()
                 runCatching { transport.disconnect() }
                     .onFailure { Log.w(TAG, "disconnect failed: ${it.message}") }
             }
@@ -918,6 +1134,9 @@ class RideService : android.app.Service() {
         private const val CALL_NOTIFICATION_GRACE_MS = 1_200L
         const val CHANNEL = "ride"
         const val NOTIF_ID = 1
+        const val ACTION_CLUSTER_TEST = "dev.tvsopen.CLUSTER_TEST"
+        const val ACTION_CLEAR_CLUSTER_TEST = "dev.tvsopen.CLEAR_CLUSTER_TEST"
+        const val EXTRA_TEST = "cluster_test"
         const val ACTION_CONNECT = "dev.tvsopen.CONNECT"
         const val ACTION_FIND_MY = "dev.tvsopen.FIND_MY"
         const val ACTION_STOP_FIND_MY = "dev.tvsopen.STOP_FIND_MY"
@@ -933,9 +1152,6 @@ class RideService : android.app.Service() {
         const val EXTRA_ADDRESS = "address"
         const val EXTRA_MODEL = "model"
 
-        private val RECONNECT_DELAYS_MS = longArrayOf(
-            5_000, 10_000, 20_000, 40_000,
-            60_000, 60_000, 60_000, 60_000, 60_000, 60_000,
-        )
+        // Retry timing is shared with the JVM policy tests.
     }
 }

@@ -3,6 +3,8 @@ package dev.tvsopen.nav
 import android.app.Notification
 import android.app.Person
 import android.content.ComponentName
+import android.content.Context
+import androidx.core.app.NotificationManagerCompat
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
@@ -61,6 +63,15 @@ class MapsNotificationListener : NotificationListenerService() {
 
     @Volatile
     private var activeNavKey: String? = null
+    private var activeNavPackage: String? = null
+    @Volatile private var listenerBound = false
+    private var replayingNavigation = false
+    private var lastNavStepAt = 0L
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val n = sbn ?: return
@@ -79,6 +90,7 @@ class MapsNotificationListener : NotificationListenerService() {
         // system-package exclusion: Samsung's in-call UI is a system package.
         val prefs = RidePrefs.load(this)
         val structuralCall = category == Notification.CATEGORY_CALL ||
+            category == "missed_call" ||
             extras.containsKey("android.telecom.extra.INCOMING_CALL_EXTRAS") ||
             extras.containsKey("android.telecom.extra.INCOMING_CALL_ADDRESS")
         val phoneSourceCall = CallDetection.isPhoneSource(pkg) &&
@@ -86,8 +98,9 @@ class MapsNotificationListener : NotificationListenerService() {
         val selectedCall = pkg in prefs.extraCallPackages && CallDetection.looksLikeCall(title, text)
         val anyAppCall = prefs.mirrorAnyAppNotifications && CallDetection.looksLikeCall(title, text)
         if (structuralCall || phoneSourceCall || selectedCall || anyAppCall) {
+            if (replayingNavigation) return
             Log.i(TAG, "call notification observed from $pkg (category=$category, ongoing=$ongoing)")
-            if (prefs.mirrorPhoneCalls) postCall(n.key, pkg, extras, title, text)
+            if (prefs.mirrorPhoneCalls) postCall(n.key, pkg, extras, title, text, category)
             return
         }
 
@@ -104,10 +117,14 @@ class MapsNotificationListener : NotificationListenerService() {
                 distance >= 0)
 
         if (looksLikeNav) {
+            // Known maps packages also post unrelated promotions and notices.
+            // Never replay those as a route or replace a valid step with them.
+            if (!ongoing && category != Notification.CATEGORY_NAVIGATION && !hasNavExtras) return
             postNav(pkg, parsed, n.key)
             return
         }
 
+        if (replayingNavigation) return
         val hasMessageStyle = extractMessagingStyle(extras) != null
         val selectedMessage = pkg in prefs.extraMessagePackages
         val anyAppMessage = prefs.mirrorAnyAppNotifications && !ongoing
@@ -128,7 +145,15 @@ class MapsNotificationListener : NotificationListenerService() {
             pkg == "com.google.android.gms"
 
     private fun postNav(pkg: String, parsed: ParsedNav, key: String) {
+        if (parsed.distanceMeters < 0) {
+            Log.d(TAG, "ignoring distance-less nav repost")
+            return
+        }
         activeNavKey = key
+        activeNavPackage = pkg
+        lastNavStepAt = android.os.SystemClock.elapsedRealtime()
+        handler.removeCallbacks(navWatchdog)
+        handler.postDelayed(navWatchdog, NAV_STALE_MS)
         val step = NavInstruction(
             title = parsed.maneuver,
             street = parsed.street,
@@ -137,11 +162,7 @@ class MapsNotificationListener : NotificationListenerService() {
             pictogram = parsed.pictogram,
             provider = pkg,
         )
-        Log.i(
-            TAG,
-            "nav from $pkg: '${step.title}' / '${step.street}' " +
-                "d=${step.distanceMeters}m eta=${step.etaMinutes}m pic=${step.pictogram}",
-        )
+        Log.i(TAG, "nav step mirrored (provider=$pkg, pictogram available=${step.pictogram != null})")
         Session.onHud {
             it.copy(
                 active = true,
@@ -159,7 +180,7 @@ class MapsNotificationListener : NotificationListenerService() {
         _navigating.value = true
     }
 
-    private fun postCall(key: String, pkg: String, extras: Bundle, title: String, text: String) {
+    private fun postCall(key: String, pkg: String, extras: Bundle, title: String, text: String, category: String?) {
         cancelPendingMessageClear()
 
         val incomingExtras = extras.getBundle("android.telecom.extra.INCOMING_CALL_EXTRAS")
@@ -167,10 +188,11 @@ class MapsNotificationListener : NotificationListenerService() {
         val additionalNumbers = listOfNotNull(
             extras.get("android.telecom.extra.CALLER_NUMBER")?.toString(),
             extras.get("android.phone.extra.CALLER_NUMBER")?.toString(),
+            callPerson(extras)?.uri?.takeIf { it.startsWith("tel:", ignoreCase = true) },
             incomingExtras?.get("android.telecom.extra.INCOMING_CALL_ADDRESS")?.toString(),
         )
         val additionalNames = listOfNotNull(
-            callPersonName(extras),
+            callPerson(extras)?.name?.toString(),
             extras.getCharSequence("android.telecom.extra.CALLER_NAME")?.toString(),
             extras.getCharSequence("android.telecom.extra.CALLER_DISPLAY_NAME")?.toString(),
             extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString(),
@@ -193,11 +215,34 @@ class MapsNotificationListener : NotificationListenerService() {
         val nationalNumber = numberParts.nationalNumber.takeIf { it.isNotBlank() }
         val resolvedName = caller.name ?: ContactResolver.lookupName(this, caller.number)
         val callType = extras.get("android.telecom.extra.CALL_TYPE")?.toString()
-        val typeLabel = CallDetection.callTypeLabel(
+        val explicitType = CallDetection.callTypeLabel(
             title = "$title $text",
             rawCallType = callType,
-            enabled = RidePrefs.load(this).mirrorCallDetails,
+            enabled = true,
+            category = category,
         )
+        val simSource = CallDetection.isPhoneSource(pkg)
+        val detailsEnabled = RidePrefs.load(this).mirrorCallDetails
+        if (simSource && explicitType.isNotBlank()) {
+            if (!detailsEnabled || Session.connection.value.state != dev.tvsopen.transport.ConnectionState.CONNECTED) return
+            val summary = ClusterAlert(
+                kind = ClusterAlert.Kind.MESSAGE,
+                title = if (explicitType == "Missed") "MISSED CALL" else "OUTGOING CALL",
+                key = key,
+                messageSender = if (explicitType == "Missed") "MISSED CALL" else "OUTGOING CALL",
+                messageBody = resolvedName ?: nationalNumber,
+                messagePostedAtMs = System.currentTimeMillis(),
+                callSummary = true,
+            )
+            // Do not override a real call or queue this optional summary offline.
+            Session.onAlert(summary)
+            handler.postDelayed({
+                if (Session.alert.value == summary) Session.clearAlert(key)
+            }, 5_000L)
+            Log.i(TAG, "optional SIM call summary prepared (text only, no reconnect replay)")
+            return
+        }
+        val typeLabel = explicitType.takeIf { detailsEnabled }.orEmpty()
         val displayName = when {
             resolvedName == null -> "Incoming call"
             typeLabel.isBlank() || resolvedName.startsWith(typeLabel, ignoreCase = true) ->
@@ -212,18 +257,25 @@ class MapsNotificationListener : NotificationListenerService() {
                 "country code available=${numberParts.countryCode != null}, " +
                 "contact name available=${resolvedName != null})",
         )
-        Session.onAlert(
-            ClusterAlert(
-                kind = ClusterAlert.Kind.CALL,
-                title = displayName,
-                subtitle = caller.number.orEmpty(),
-                key = key,
-                callerNumber = nationalNumber,
-                callerCountryCode = numberParts.countryCode,
-                callerName = resolvedName,
-            ),
+        val alert = ClusterAlert(
+            kind = ClusterAlert.Kind.CALL,
+            title = displayName,
+            subtitle = caller.number.orEmpty(),
+            key = key,
+            callerNumber = nationalNumber,
+            callerCountryCode = numberParts.countryCode,
+            callerName = resolvedName,
         )
+        if (simSource && explicitType.isBlank()) {
+            if (!Session.onSimIncomingAlert(alert)) {
+                Log.d(TAG, "SIM caller notification ignored outside incoming ringing")
+            }
+        } else {
+            Session.onAlert(alert)
+        }
     }
+
+    private val messageDedup = MessageRepostPolicy()
 
     private fun postMessage(
         key: String,
@@ -248,6 +300,11 @@ class MapsNotificationListener : NotificationListenerService() {
             info.count > 1 -> "$app: ${info.count} msgs"
             else -> app.ifBlank { "Message" }
         }
+        if (messageDedup.isRepost(key, info.title, info.body, info.count, info.messageTimeMs,
+                withText, android.os.SystemClock.elapsedRealtime())) {
+            Log.i(TAG, "duplicate message update suppressed (provider=$pkg)")
+            return
+        }
         // Do not write message contents to the diagnostic log when text mirroring is enabled.
         Log.i(
             TAG,
@@ -266,7 +323,7 @@ class MapsNotificationListener : NotificationListenerService() {
         )
     }
 
-    private data class MessageInfo(val title: String, val count: Int, val body: String)
+    private data class MessageInfo(val title: String, val count: Int, val body: String, val messageTimeMs: Long? = null)
 
     private fun extractMessageInfo(
         extras: Bundle,
@@ -284,16 +341,15 @@ class MapsNotificationListener : NotificationListenerService() {
             val sender = newest?.senderPerson?.name?.toString()?.trim().orEmpty()
                 .ifBlank { conv }
             val body = newest?.text?.toString()?.trim().orEmpty().ifBlank { fallbackBody }
-            return MessageInfo(sender.ifBlank { fallbackTitle }, count.coerceAtLeast(1), body)
+            return MessageInfo(sender.ifBlank { fallbackTitle }, count.coerceAtLeast(1), body, newest?.timestamp?.takeIf { it > 0L })
         }
         return MessageInfo(fallbackTitle, 1, fallbackBody)
     }
 
     @Suppress("DEPRECATION")
-    private fun callPersonName(extras: Bundle): String? {
+    private fun callPerson(extras: Bundle): Person? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
-        val person = extras.getParcelable<Parcelable>("android.callPerson") as? Person
-        return person?.name?.toString()?.trim()?.takeIf { it.isNotBlank() }
+        return extras.getParcelable<Parcelable>("android.callPerson") as? Person
     }
 
     private fun cancelPendingMessageClear() {
@@ -321,6 +377,7 @@ class MapsNotificationListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val removed = sbn ?: return
         val key = removed.key
+        messageDedup.forget(key)
         val currentAlert = Session.alert.value
         if (currentAlert?.kind == ClusterAlert.Kind.MESSAGE && currentAlert.key == key) {
             cancelPendingMessageClear()
@@ -335,11 +392,16 @@ class MapsNotificationListener : NotificationListenerService() {
         if (activeNavKey == null || removed.key != activeNavKey) return
         activeNavKey = null
         pendingClear?.let { handler.removeCallbacks(it) }
+        // A removal can be a cancel/repost by Maps, not the route ending.
         pendingClear = Runnable {
-            Log.i(TAG, "navigation ended (${removed.packageName})")
-            Session.onHud { it.copy(active = false) }
-            _navigating.value = false
-            _instruction.value = null
+            pendingClear = null
+            if (hasLiveNavNotification(removed.packageName) != false) {
+                Log.i(TAG, "nav removal: route still live or listener unavailable")
+                handler.removeCallbacks(navWatchdog)
+                handler.postDelayed(navWatchdog, NAV_STALE_MS)
+            } else {
+                clearNav("navigation ended")
+            }
         }.also { handler.postDelayed(it, CLEAR_GRACE_MS) }
     }
 
@@ -347,20 +409,108 @@ class MapsNotificationListener : NotificationListenerService() {
     private var pendingClear: Runnable? = null
     private var pendingMessageClear: Runnable? = null
 
+    // null means the listener cannot establish liveness; it is not evidence
+    // that navigation ended. Non-Google providers can advertise nav extras.
+    private fun hasLiveNavNotification(pkg: String): Boolean? {
+        if (!listenerBound) return null
+        return runCatching {
+            activeNotifications.any { n ->
+                n.packageName == pkg && n.isOngoing &&
+                    (n.notification?.category == Notification.CATEGORY_NAVIGATION ||
+                        n.notification?.extras?.containsKey("android.app.extra.MAPS_MODE") == true ||
+                        n.notification?.extras?.containsKey("navigation.mode") == true)
+            }
+        }.getOrNull()
+    }
+
+    private fun clearNav(reason: String) {
+        Log.i(TAG, reason)
+        handler.removeCallbacks(navWatchdog)
+        pendingClear?.let { handler.removeCallbacks(it) }
+        pendingClear = null
+        activeNavKey = null
+        activeNavPackage = null
+        Session.onHud { it.copy(active = false) }
+        _navigating.value = false
+        _instruction.value = null
+    }
+
+    private val navWatchdog = object : Runnable {
+        override fun run() {
+            if (!Session.hud.value.active) return
+            val quiet = android.os.SystemClock.elapsedRealtime() - lastNavStepAt
+            val live = activeNavPackage?.let { hasLiveNavNotification(it) }
+            if (NavWatchdogPolicy.shouldClear(true, quiet, NAV_STALE_MS, live != false)) {
+                clearNav("navigation step timed out; clearing HUD")
+            } else {
+                handler.postDelayed(this, NAV_STALE_MS)
+            }
+        }
+    }
+
+    private fun replayNavigation() {
+        if (!listenerBound) return
+        val notifications = runCatching { activeNotifications }.getOrNull() ?: return
+        replayingNavigation = true
+        try {
+            notifications.filter { n ->
+                n.isOngoing && (n.notification?.category == Notification.CATEGORY_NAVIGATION ||
+                    n.notification?.extras?.containsKey("android.app.extra.MAPS_MODE") == true ||
+                    n.notification?.extras?.containsKey("navigation.mode") == true)
+            }.sortedBy { it.postTime }.forEach { onNotificationPosted(it) }
+        } finally {
+            replayingNavigation = false
+        }
+        val provider = activeNavPackage ?: Session.hud.value.provider
+        if (provider != null && Session.hud.value.active && hasLiveNavNotification(provider) == false) {
+            // Respect the repost grace on reconnect too.
+            handler.removeCallbacks(navWatchdog)
+            handler.postDelayed(navWatchdog, NAV_STALE_MS)
+            activeNavPackage = provider
+        }
+    }
+
+
     override fun onListenerConnected() {
         super.onListenerConnected()
+        listenerBound = true
+        rebindGate.onConnected()
+        replayNavigation()
         Log.i(TAG, "listener connected; allowed: ${allowedPackages().joinToString()}")
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        listenerBound = false
         Log.w(TAG, "listener disconnected — navigation mirroring unavailable")
-        runCatching {
-            requestRebind(ComponentName(this, MapsNotificationListener::class.java))
-        }.onFailure { Log.w(TAG, "rebind request failed: ${it.message}") }
+        requestReaderRecovery(this)
+    }
+
+    override fun onDestroy() {
+        listenerBound = false
+        if (instance === this) instance = null
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 
     companion object {
+        @Volatile private var instance: MapsNotificationListener? = null
+        private val rebindGate = NotificationRebindGate()
+
+        fun requestReaderRecovery(context: Context) {
+            val granted = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+            if (!rebindGate.shouldRequest(granted, instance?.listenerBound == true,
+                    android.os.SystemClock.elapsedRealtime())) return
+            runCatching {
+                requestRebind(ComponentName(context, MapsNotificationListener::class.java))
+            }.onSuccess { Log.i(TAG, "notification reader rebind requested") }
+                .onFailure { Log.w(TAG, "notification reader rebind request failed") }
+        }
+        fun replayActiveOnConnect() {
+            val listener = instance ?: return
+            listener.handler.post { if (instance === listener) listener.replayNavigation() }
+        }
+        private const val NAV_STALE_MS = 60_000L
         private const val TAG = "MapsNavListener"
         private const val EXTRA_MESSAGING_STYLE_KEY = "android.messagingStyle"
         private const val CLEAR_GRACE_MS = 12_000L

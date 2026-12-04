@@ -1,5 +1,11 @@
 # AGENTS.md — Working rules for AI agents on this repo
 
+## Living project runbook (required handoff)
+
+Read [RUNBOOK.md](RUNBOOK.md) before working on TVSRide, including when resuming from a different chat. It records the active PR stack, verified build baseline, completed work, open defects, hardware evidence and acceptance checklist. Check current branch/CI status rather than assuming its snapshot is still current.
+
+For every new product build, update the runbook with its Actions run, source SHA, actual CI result, artifact, changes, outstanding limitations and hardware test status. Update it again when field evidence arrives. Do not mark cluster display or physical behavior verified from BLE write acceptance or CI alone. Documentation-only runbook updates do not require another ledger entry merely because CI reruns; avoid a recursive build/update loop. Keep public entries redacted and follow the CI-only build rule below.
+
 ## CPU budget: hard limit of 2 cores
 
 **This machine has 4 cores and the user needs the laptop for other work while
